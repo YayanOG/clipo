@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use clipo_core::{
     binaries::BinaryManager, db::Database, extractor::Extractor, queue::QueueEngine,
-    QueueProgressEvent,
+    updater::AppUpdater, QueueProgressEvent,
 };
 use tauri::{Emitter, Manager};
 
@@ -15,6 +15,7 @@ pub struct AppState {
     pub binaries: Arc<BinaryManager>,
     pub extractor: Extractor,
     pub queue: Arc<QueueEngine>,
+    pub updater: Arc<AppUpdater>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -48,6 +49,7 @@ pub fn run() {
 
             let binaries = Arc::new(BinaryManager::new(app_data_dir));
             let extractor = Extractor::new(binaries.clone());
+            let updater = Arc::new(AppUpdater::new());
 
             let (progress_tx, _) = tokio::sync::broadcast::channel::<QueueProgressEvent>(512);
             let queue = QueueEngine::new(db.clone(), binaries.clone(), progress_tx.clone());
@@ -80,6 +82,7 @@ pub fn run() {
                 binaries,
                 extractor,
                 queue,
+                updater,
             });
 
             Ok(())
@@ -107,6 +110,10 @@ pub fn run() {
             commands::get_settings,
             commands::update_settings,
             commands::open_path_in_explorer,
+            commands::get_app_version,
+            commands::check_for_updates,
+            commands::download_and_install_update,
+            commands::open_external_url,
             cookie_browser::open_cookie_browser,
             cookie_browser::get_cookie_browser_status,
             cookie_browser::close_cookie_browser,

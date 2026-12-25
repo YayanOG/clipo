@@ -305,6 +305,44 @@ export interface Translations {
     inspirationText: string;
     savedToast: string;
   };
+  updates: {
+    sectionTitle: string;
+    sectionDesc: string;
+    currentVersionLabel: string;
+    lastCheckedLabel: string;
+    neverChecked: string;
+    checkOnStartupLabel: string;
+    checkOnStartupDesc: string;
+    checkNowBtn: string;
+    checkingBtn: string;
+    upToDateTitle: string;
+    upToDateDesc: string;
+    availableTitle: string;
+    availableDesc: string;
+    releaseNotesLabel: string;
+    noReleaseNotes: string;
+    downloadAndInstallBtn: string;
+    openReleasePageBtn: string;
+    viewOnGithubBtn: string;
+    laterBtn: string;
+    disableStartupBtn: string;
+    portableNotice: string;
+    sha256Badge: string;
+    publishedLabel: string;
+    stageDownloading: string;
+    stageVerifying: string;
+    stageLaunching: string;
+    stageCompleted: string;
+    stageFailed: string;
+    errorTitle: string;
+    startupPromptTitle: string;
+    startupPromptDesc: string;
+    startupPromptYes: string;
+    startupPromptNo: string;
+    startupPromptHint: string;
+    installerStartedToast: string;
+    checkFailedToast: string;
+  };
 }
 
 const ES: Translations = {
@@ -622,6 +660,44 @@ const ES: Translations = {
     inspirationText: "Inspirado en el diseño y flujo de trabajo de deniscerri/ytdlnis (Material You).",
     savedToast: "Ajustes guardados",
   },
+  updates: {
+    sectionTitle: "Actualizaciones",
+    sectionDesc: "Comprueba nuevas versiones oficiales de Clipo desde GitHub Releases.",
+    currentVersionLabel: "Versión instalada",
+    lastCheckedLabel: "Última comprobación",
+    neverChecked: "Nunca",
+    checkOnStartupLabel: "Buscar actualizaciones al iniciar",
+    checkOnStartupDesc: "Si está desactivado, Clipo no realizará ninguna petición de red al arrancar.",
+    checkNowBtn: "Buscar actualizaciones",
+    checkingBtn: "Comprobando...",
+    upToDateTitle: "Ya tienes la última versión instalada",
+    upToDateDesc: "Clipo está actualizado con la última versión publicada en GitHub.",
+    availableTitle: "Nueva actualización disponible",
+    availableDesc: "Hay una nueva versión lista para instalar.",
+    releaseNotesLabel: "Notas de lanzamiento",
+    noReleaseNotes: "Este lanzamiento no incluye notas detalladas.",
+    downloadAndInstallBtn: "Descargar e instalar actualización",
+    openReleasePageBtn: "Abrir página del release",
+    viewOnGithubBtn: "Ver en GitHub",
+    laterBtn: "Más tarde",
+    disableStartupBtn: "No avisar al inicio",
+    portableNotice: "Modo portable detectado: abre la página del release para descargar el nuevo paquete ZIP.",
+    sha256Badge: "SHA-256 verificado",
+    publishedLabel: "Publicado",
+    stageDownloading: "Descargando instalador...",
+    stageVerifying: "Verificando integridad SHA-256...",
+    stageLaunching: "Abriendo instalador...",
+    stageCompleted: "Instalador iniciado. Cerrando Clipo...",
+    stageFailed: "La actualización falló.",
+    errorTitle: "No se pudo comprobar actualizaciones",
+    startupPromptTitle: "¿Buscar actualizaciones al iniciar?",
+    startupPromptDesc: "Clipo puede verificar automáticamente si hay una nueva versión en GitHub Releases cada vez que lo abras.",
+    startupPromptYes: "Sí, verificar al iniciar",
+    startupPromptNo: "No, prefiero buscarlo manualmente",
+    startupPromptHint: "Puedes cambiar esta preferencia en cualquier momento desde Ajustes → Actualizaciones.",
+    installerStartedToast: "Instalador abierto. Clipo se cerrará para aplicar la actualización.",
+    checkFailedToast: "No se pudo comprobar actualizaciones",
+  },
 };
 
 const EN: Translations = {
@@ -938,6 +1014,44 @@ const EN: Translations = {
     inspirationLabel: "Design inspiration",
     inspirationText: "Inspired by the design and workflow of deniscerri/ytdlnis (Material You).",
     savedToast: "Settings saved",
+  },
+  updates: {
+    sectionTitle: "Updates",
+    sectionDesc: "Check for official new Clipo releases directly from GitHub Releases.",
+    currentVersionLabel: "Installed version",
+    lastCheckedLabel: "Last checked",
+    neverChecked: "Never",
+    checkOnStartupLabel: "Check for updates on startup",
+    checkOnStartupDesc: "When disabled, Clipo makes zero network requests when launching.",
+    checkNowBtn: "Check for updates",
+    checkingBtn: "Checking...",
+    upToDateTitle: "You are already on the latest version",
+    upToDateDesc: "Clipo matches the latest release published on GitHub.",
+    availableTitle: "New update available",
+    availableDesc: "A newer version is ready to install.",
+    releaseNotesLabel: "Release notes",
+    noReleaseNotes: "This release does not include detailed notes.",
+    downloadAndInstallBtn: "Download & install update",
+    openReleasePageBtn: "Open release page",
+    viewOnGithubBtn: "View on GitHub",
+    laterBtn: "Later",
+    disableStartupBtn: "Don't check on startup",
+    portableNotice: "Portable build detected: open the release page to download the latest ZIP archive.",
+    sha256Badge: "SHA-256 verified",
+    publishedLabel: "Published",
+    stageDownloading: "Downloading installer...",
+    stageVerifying: "Verifying SHA-256 checksum...",
+    stageLaunching: "Launching installer...",
+    stageCompleted: "Installer launched. Closing Clipo...",
+    stageFailed: "Update failed.",
+    errorTitle: "Could not check for updates",
+    startupPromptTitle: "Check for updates on startup?",
+    startupPromptDesc: "Clipo can automatically check GitHub Releases for a newer version whenever you open the app.",
+    startupPromptYes: "Yes, check on startup",
+    startupPromptNo: "No, I prefer to check manually",
+    startupPromptHint: "You can change this preference anytime in Settings → Updates.",
+    installerStartedToast: "Installer launched. Clipo will close to apply the update.",
+    checkFailedToast: "Could not check for updates",
   },
 };
 

@@ -2,9 +2,10 @@ use std::path::Path;
 
 use clipo_core::{
     AppSettings, BinaryInfo, CommandTemplate, CommandTemplateInput, EnqueueRequest, HistoryItem,
-    MediaMetadata, QueueItem,
+    MediaMetadata, QueueItem, UpdateDownloadProgressEvent, UpdateDownloadResult, UpdateInfo,
 };
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::AppState;
 
@@ -240,4 +241,82 @@ pub async fn open_path_in_explorer(path: String, reveal_in_folder: bool) -> Resu
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn get_app_version() -> String {
+    clipo_core::updater::CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    state
+        .updater
+        .check_for_updates()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn download_and_install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    info: UpdateInfo,
+) -> Result<UpdateDownloadResult, String> {
+    let app_for_progress = app.clone();
+    let (file_path, sha256, verified) = state
+        .updater
+        .download_update(&info, move |event| {
+            let _ = app_for_progress.emit("updater://progress", &event);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "updater://progress",
+        &UpdateDownloadProgressEvent {
+            stage: "launching".to_string(),
+            downloaded_bytes: info.asset_size.unwrap_or(0),
+            total_bytes: info.asset_size,
+            percent: 100.0,
+            message: "Launching installer...".to_string(),
+        },
+    );
+
+    clipo_core::updater::AppUpdater::launch_installer(&file_path).map_err(|e| e.to_string())?;
+
+    let _ = app.emit(
+        "updater://progress",
+        &UpdateDownloadProgressEvent {
+            stage: "completed".to_string(),
+            downloaded_bytes: info.asset_size.unwrap_or(0),
+            total_bytes: info.asset_size,
+            percent: 100.0,
+            message: "Installer launched. Closing Clipo...".to_string(),
+        },
+    );
+
+    let app_to_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        app_to_exit.exit(0);
+    });
+
+    Ok(UpdateDownloadResult {
+        file_path: file_path.to_string_lossy().to_string(),
+        sha256,
+        verified,
+        launched: true,
+    })
+}
+
+#[tauri::command]
+pub async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// external URLs are permitted.".to_string());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| format!("Failed to open URL: {e}"))
 }

@@ -15,6 +15,9 @@ import type {
   MediaMetadata,
   QueueItem,
   QueueProgressEvent,
+  UpdateDownloadProgressEvent,
+  UpdateDownloadResult,
+  UpdateInfo,
 } from "../types/ipc";
 
 declare global {
@@ -45,6 +48,8 @@ const DEFAULT_BROWSER_SETTINGS: AppSettings = {
   cookiesFromBrowser: null,
   sponsorblockDefault: null,
   clipboardAutoDetect: true,
+  checkUpdatesOnStartup: false,
+  startupUpdateChoiceAsked: false,
 };
 
 function requireTauri(): void {
@@ -349,4 +354,38 @@ export async function testCookieProfile(
 export async function clearCookieBrowserSession(): Promise<void> {
   requireTauri();
   return invoke<void>("clear_cookie_browser_session", {});
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return "0.1.3";
+  return invoke<string>("get_app_version", {});
+}
+
+export async function checkForUpdates(): Promise<UpdateInfo> {
+  requireTauri();
+  return invoke<UpdateInfo>("check_for_updates", {});
+}
+
+export async function downloadAndInstallUpdate(
+  info: UpdateInfo
+): Promise<UpdateDownloadResult> {
+  requireTauri();
+  return invoke<UpdateDownloadResult>("download_and_install_update", { info });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_external_url", { url });
+}
+
+export async function listenUpdaterProgress(
+  handler: (event: UpdateDownloadProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateDownloadProgressEvent>("updater://progress", (ev) => {
+    handler(ev.payload);
+  });
 }

@@ -569,6 +569,8 @@ mod tests {
         let default_settings = db.get_settings().unwrap();
         assert_eq!(default_settings.max_concurrent, 3);
         assert_eq!(default_settings.language, AppLanguage::Es);
+        assert!(!default_settings.check_updates_on_startup);
+        assert!(!default_settings.startup_update_choice_asked);
 
         let mut custom = default_settings;
         custom.max_concurrent = 5;
@@ -577,6 +579,8 @@ mod tests {
         custom.language = AppLanguage::En;
         custom.use_aria2c = true;
         custom.cookies_from_browser = Some("firefox".to_string());
+        custom.check_updates_on_startup = true;
+        custom.startup_update_choice_asked = true;
         db.save_settings(&custom).unwrap();
 
         let loaded = db.get_settings().unwrap();
@@ -586,6 +590,34 @@ mod tests {
         assert_eq!(loaded.language, AppLanguage::En);
         assert!(loaded.use_aria2c);
         assert_eq!(loaded.cookies_from_browser.as_deref(), Some("firefox"));
+        assert!(loaded.check_updates_on_startup);
+        assert!(loaded.startup_update_choice_asked);
+    }
+
+    #[test]
+    fn legacy_settings_json_defaults_updater_fields() {
+        let legacy_json = r#"{
+            "downloadDir": "C:\\Downloads\\Clipo",
+            "maxConcurrent": 3,
+            "themeMode": "system",
+            "accentColor": "blue",
+            "language": "es",
+            "filenameTemplate": "%(title)s.%(ext)s",
+            "defaultVideoContainer": "mp4",
+            "defaultAudioContainer": "mp3",
+            "embedMetadata": true,
+            "embedThumbnail": true,
+            "embedChapters": true,
+            "useAria2c": false,
+            "useCookies": false,
+            "cookiesFile": null,
+            "cookiesFromBrowser": null,
+            "sponsorblockDefault": null,
+            "clipboardAutoDetect": true
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.check_updates_on_startup);
+        assert!(!parsed.startup_update_choice_asked);
     }
 
     #[test]

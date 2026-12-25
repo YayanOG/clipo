@@ -12,6 +12,8 @@ import type {
   PlaylistEntryMetadata,
   QueueItem,
   QueueProgressEvent,
+  UpdateDownloadProgressEvent,
+  UpdateInfo,
 } from "./types/ipc";
 import { getTranslations } from "./i18n/translations";
 import {
@@ -27,12 +29,15 @@ import {
 import {
   cancelDownload,
   checkBinaries,
+  checkForUpdates,
   clearFinishedQueue,
   clearHistory,
   deleteHistoryItem,
   deleteTemplate,
+  downloadAndInstallUpdate,
   enqueueDownload,
   extractMetadata,
+  getAppVersion,
   getHistory,
   getQueue,
   getSettings,
@@ -41,6 +46,8 @@ import {
   isTauriRuntime,
   listenBinaryProgress,
   listenQueueProgress,
+  listenUpdaterProgress,
+  openExternalUrl,
   openPathInExplorer,
   pauseDownload,
   removeQueueItem,
@@ -60,6 +67,10 @@ import { QueueView } from "./components/QueueView";
 import { SettingsView } from "./components/SettingsView";
 import { TemplatesView } from "./components/TemplatesView";
 import { ToastContainer, type ToastItem, type ToastTone } from "./components/Toast";
+import {
+  StartupUpdateChoiceDialog,
+  UpdateAvailableDialog,
+} from "./components/UpdateDialogs";
 
 const INITIAL_SETTINGS: AppSettings = {
   downloadDir: "",
@@ -79,6 +90,8 @@ const INITIAL_SETTINGS: AppSettings = {
   cookiesFromBrowser: null,
   sponsorblockDefault: null,
   clipboardAutoDetect: true,
+  checkUpdatesOnStartup: false,
+  startupUpdateChoiceAsked: false,
 };
 
 export function App() {
@@ -113,6 +126,18 @@ export function App() {
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(1);
+
+  const [appVersion, setAppVersion] = useState("0.1.3");
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<UpdateDownloadProgressEvent | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [startupChoiceOpen, setStartupChoiceOpen] = useState(false);
+  const startupUpdateHandledRef = useRef(false);
 
   const t = useMemo(() => getTranslations(settings.language), [settings.language]);
 
@@ -189,15 +214,20 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const loadedSettings = await getSettings();
+        const [loadedSettings, ver] = await Promise.all([
+          getSettings(),
+          getAppVersion(),
+        ]);
         if (active) {
+          setAppVersion(ver);
           // Prefer persisted backend settings when running in Tauri
           if (isTauriRuntime()) {
             setSettings(loadedSettings);
           }
+          setSettingsLoaded(true);
         }
       } catch {
-        // Keep local defaults
+        if (active) setSettingsLoaded(true);
       }
       await Promise.all([
         refreshBinaries(),
@@ -262,10 +292,20 @@ export function App() {
       else unlistenBins = fn;
     });
 
+    let unlistenUpdater: (() => void) | undefined;
+    listenUpdaterProgress((ev: UpdateDownloadProgressEvent) => {
+      if (disposed) return;
+      setUpdateProgress(ev);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenUpdater = fn;
+    });
+
     return () => {
       disposed = true;
       if (unlistenQueue) unlistenQueue();
       if (unlistenBins) unlistenBins();
+      if (unlistenUpdater) unlistenUpdater();
     };
   }, [refreshQueue, refreshHistory]);
 
@@ -315,6 +355,105 @@ export function App() {
     },
     [showToast, t.common.browserPreviewNotice, t.settings.binariesUpdatedToast]
   );
+
+  const handleCheckForUpdates = useCallback(
+    async (silent = false) => {
+      if (!isTauriRuntime()) {
+        if (!silent) showToast(t.common.browserPreviewNotice, "info");
+        return;
+      }
+      setCheckingUpdates(true);
+      if (!silent) setUpdateError(null);
+      try {
+        const info = await checkForUpdates();
+        setUpdateInfo(info);
+        setUpdateError(null);
+        if (info.updateAvailable) {
+          setUpdateModalOpen(true);
+        } else if (!silent) {
+          showToast(t.updates.upToDateTitle, "success");
+        }
+      } catch (err) {
+        const msg = buildErrorMessage(err);
+        if (!silent) {
+          setUpdateError(msg);
+          showToast(`${t.updates.checkFailedToast}: ${msg}`, "error");
+        }
+      } finally {
+        setCheckingUpdates(false);
+      }
+    },
+    [
+      showToast,
+      t.common.browserPreviewNotice,
+      t.updates.checkFailedToast,
+      t.updates.upToDateTitle,
+    ]
+  );
+
+  const handleDownloadAndInstallUpdate = useCallback(
+    async (info: UpdateInfo) => {
+      if (!isTauriRuntime()) {
+        showToast(t.common.browserPreviewNotice, "info");
+        return;
+      }
+      setDownloadingUpdate(true);
+      setUpdateError(null);
+      setUpdateProgress({
+        stage: "downloading",
+        downloadedBytes: 0,
+        totalBytes: info.assetSize,
+        percent: 0,
+        message: t.updates.stageDownloading,
+      });
+      try {
+        await downloadAndInstallUpdate(info);
+        showToast(t.updates.installerStartedToast, "success");
+      } catch (err) {
+        const msg = buildErrorMessage(err);
+        setUpdateError(msg);
+        showToast(msg, "error");
+        setDownloadingUpdate(false);
+      }
+    },
+    [
+      showToast,
+      t.common.browserPreviewNotice,
+      t.updates.installerStartedToast,
+      t.updates.stageDownloading,
+    ]
+  );
+
+  const handleOpenReleasePage = useCallback(
+    async (url: string) => {
+      try {
+        await openExternalUrl(url);
+      } catch (err) {
+        showToast(buildErrorMessage(err), "error");
+      }
+    },
+    [showToast]
+  );
+
+  // First-launch choice prompt & conditional startup update check
+  useEffect(() => {
+    if (!settingsLoaded || !isTauriRuntime() || startupUpdateHandledRef.current) {
+      return;
+    }
+    startupUpdateHandledRef.current = true;
+    if (!settings.startupUpdateChoiceAsked) {
+      setStartupChoiceOpen(true);
+      return;
+    }
+    if (settings.checkUpdatesOnStartup) {
+      void handleCheckForUpdates(true);
+    }
+  }, [
+    settingsLoaded,
+    settings.startupUpdateChoiceAsked,
+    settings.checkUpdatesOnStartup,
+    handleCheckForUpdates,
+  ]);
 
   const runAnalyzeUrl = useCallback(
     async (rawUrl: string, openConfiguratorMode?: DownloadMode) => {
@@ -770,9 +909,20 @@ export function App() {
             binaries={binaries}
             binaryProgress={binaryProgress}
             installingBinaries={installingBinaries}
+            appVersion={appVersion}
+            updateInfo={updateInfo}
+            checkingUpdates={checkingUpdates}
+            updateError={updateError}
+            downloadingUpdate={downloadingUpdate}
+            updateProgress={updateProgress}
             t={t}
             onUpdateSettings={(partial) => void handleUpdateSettings(partial)}
             onInstallBinaries={(targets) => void handleInstallBinaries(targets)}
+            onCheckForUpdates={() => void handleCheckForUpdates(false)}
+            onDownloadAndInstallUpdate={(info) =>
+              void handleDownloadAndInstallUpdate(info)
+            }
+            onOpenReleasePage={(url) => void handleOpenReleasePage(url)}
             onNotify={showToast}
           />
         )}
@@ -809,6 +959,53 @@ export function App() {
 
       {/* Snackbar Notifications */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+      {/* First-Launch Update Check Opt-In Dialog */}
+      <StartupUpdateChoiceDialog
+        open={startupChoiceOpen}
+        t={t}
+        onAccept={() => {
+          setStartupChoiceOpen(false);
+          void handleUpdateSettings(
+            {
+              checkUpdatesOnStartup: true,
+              startupUpdateChoiceAsked: true,
+            },
+            true
+          );
+          void handleCheckForUpdates(true);
+        }}
+        onDecline={() => {
+          setStartupChoiceOpen(false);
+          void handleUpdateSettings(
+            {
+              checkUpdatesOnStartup: false,
+              startupUpdateChoiceAsked: true,
+            },
+            true
+          );
+        }}
+      />
+
+      {/* Update Available Dialog */}
+      <UpdateAvailableDialog
+        open={updateModalOpen}
+        info={updateInfo}
+        downloading={downloadingUpdate}
+        progress={updateProgress}
+        error={updateError}
+        t={t}
+        onClose={() => setUpdateModalOpen(false)}
+        onDownloadAndInstall={(info) => void handleDownloadAndInstallUpdate(info)}
+        onOpenReleasePage={(url) => void handleOpenReleasePage(url)}
+        onDisableStartupCheck={() => {
+          setUpdateModalOpen(false);
+          void handleUpdateSettings({
+            checkUpdatesOnStartup: false,
+            startupUpdateChoiceAsked: true,
+          });
+        }}
+      />
     </>
   );
 }

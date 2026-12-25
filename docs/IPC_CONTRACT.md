@@ -263,6 +263,8 @@ export interface AppSettings {
   cookiesFromBrowser: string | null;
   sponsorblockDefault: string | null;
   clipboardAutoDetect: boolean;
+  checkUpdatesOnStartup: boolean;
+  startupUpdateChoiceAsked: boolean;
 }
 
 export interface CookieProfileInfo {
@@ -285,6 +287,41 @@ export interface CookieTestResult {
   ok: boolean;
   profileName: string;
   message: string;
+}
+
+export type UpdateAssetKind = "nsis" | "msi" | "portable" | "releasepage";
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  tagName: string;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt: string | null;
+  updateAvailable: boolean;
+  isPortable: boolean;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number | null;
+  assetKind: UpdateAssetKind;
+  expectedSha256: string | null;
+  checkedAt: string;
+}
+
+export interface UpdateDownloadProgressEvent {
+  stage: "downloading" | "verifying" | "launching" | "completed" | "failed";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  message: string;
+}
+
+export interface UpdateDownloadResult {
+  filePath: string;
+  sha256: string;
+  verified: boolean;
+  launched: boolean;
 }
 ```
 
@@ -382,6 +419,10 @@ Re-export all models from `pub mod models;` via `pub use models::*;`.
 | `get_settings` | `{}` | `AppSettings` |
 | `update_settings` | `{ settings: AppSettings }` | `AppSettings` |
 | `open_path_in_explorer` | `{ path: string, revealInFolder: boolean }` | `void` |
+| `get_app_version` | `{}` | `string` |
+| `check_for_updates` | `{}` | `UpdateInfo` |
+| `download_and_install_update` | `{ info: UpdateInfo }` | `UpdateDownloadResult` |
+| `open_external_url` | `{ url: string }` | `void` |
 | `open_cookie_browser` | `{ url: string }` | `CookieBrowserStatus` |
 | `get_cookie_browser_status` | `{}` | `CookieBrowserStatus` |
 | `close_cookie_browser` | `{}` | `void` |
@@ -401,3 +442,4 @@ Re-export all models from `pub mod models;` via `pub use models::*;`.
 | :--- | :--- | :--- |
 | `"queue://progress"` | `QueueProgressEvent` | Status changes, stdout/stderr log lines, `%`/speed/ETA updates, completion, or error |
 | `"binaries://progress"` | `BinaryInstallProgressEvent` | Checking, downloading, extracting, completing, or failing binary installation/update |
+| `"updater://progress"` | `UpdateDownloadProgressEvent` | Downloading, verifying SHA-256, launching installer, completing, or failing an app update |

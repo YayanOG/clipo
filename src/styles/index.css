@@ -1129,3 +1129,114 @@ dialog[open] > .clipo-dialog-panel {
   .ring-primary\/30 { --tw-ring-color: color-mix(in srgb, var(--md-sys-color-primary) 30%, transparent); }
   .ring-primary\/40 { --tw-ring-color: color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent); }
 }
+
+/* ===========================
+   NATIVE <progress> & SWITCH
+   (Modern Web Guidance)
+   =========================== */
+
+progress.clipo-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  width: 100%;
+  height: 10px;
+  container-type: inline-size;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-track: var(--md-sys-color-surface-container-highest);
+  --progress-bar-fill: var(--md-sys-color-primary);
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.5s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--progress-bar-track);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.clipo-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.clipo-progress:indeterminate {
+  --progress-bar-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+progress.clipo-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.clipo-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.2s ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.clipo-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.2s ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes progress-bar-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+.clipo-switch {
+  appearance: none;
+  position: relative;
+  width: 52px;
+  height: 30px;
+  border-radius: 999px;
+  background-color: var(--md-sys-color-surface-container-highest);
+  border: 2px solid var(--md-sys-color-outline);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.clipo-switch::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background-color: var(--md-sys-color-outline);
+  transform: translateY(-50%);
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), width 180ms ease, height 180ms ease, background-color 180ms ease;
+}
+
+.clipo-switch:checked {
+  background-color: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-primary);
+}
+
+.clipo-switch:checked::before {
+  width: 22px;
+  height: 22px;
+  background-color: var(--md-sys-color-on-primary);
+  transform: translate(20px, -50%);
+}
+
+.clipo-switch:focus-visible {
+  outline: 3px solid var(--md-sys-color-primary);
+  outline-offset: 3px;
+}
+
+.clipo-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

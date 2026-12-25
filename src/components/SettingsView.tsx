@@ -5,10 +5,13 @@ import type {
   BinaryInfo,
   BinaryInstallProgressEvent,
   ThemeMode,
+  UpdateDownloadProgressEvent,
+  UpdateInfo,
 } from "../types/ipc";
 import type { Translations } from "../i18n/translations";
 import { ACCENT_ORDER, ACCENT_PALETTES } from "../theme/palettes";
 import { pickDirectory } from "../services/tauri";
+import { formatBytes } from "../utils/format";
 import { ClipoLogo } from "./ClipoLogo";
 import { CookieAuthPanel } from "./CookieAuthPanel";
 import { Icon } from "./Icon";
@@ -18,9 +21,18 @@ interface SettingsViewProps {
   binaries: BinaryInfo[];
   binaryProgress: BinaryInstallProgressEvent | null;
   installingBinaries: boolean;
+  appVersion: string;
+  updateInfo: UpdateInfo | null;
+  checkingUpdates: boolean;
+  updateError: string | null;
+  downloadingUpdate: boolean;
+  updateProgress: UpdateDownloadProgressEvent | null;
   t: Translations;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onInstallBinaries: (targets?: string[]) => void;
+  onCheckForUpdates: () => void;
+  onDownloadAndInstallUpdate: (info: UpdateInfo) => void;
+  onOpenReleasePage: (url: string) => void;
   onNotify: (message: string, tone: "info" | "success" | "error") => void;
 }
 
@@ -40,9 +52,18 @@ export function SettingsView({
   binaries,
   binaryProgress,
   installingBinaries,
+  appVersion,
+  updateInfo,
+  checkingUpdates,
+  updateError,
+  downloadingUpdate,
+  updateProgress,
   t,
   onUpdateSettings,
   onInstallBinaries,
+  onCheckForUpdates,
+  onDownloadAndInstallUpdate,
+  onOpenReleasePage,
   onNotify,
 }: SettingsViewProps) {
   const themeModes: Array<{ id: ThemeMode; icon: string; label: string }> = [
@@ -553,6 +574,215 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* Updates Section */}
+      <section
+        id="updates-section"
+        className="rounded-[28px] bg-surface-container border border-outline-variant/55 p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Icon name="system_update" filled size={22} className="text-primary mt-0.5" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-lg font-bold">
+                  {t.updates.sectionTitle}
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-primary-container text-on-primary-container text-[11px] font-bold font-mono">
+                  v{appVersion}
+                </span>
+              </div>
+              <p className="text-xs text-on-surface-variant">
+                {t.updates.sectionDesc}
+              </p>
+              <p className="text-[11px] text-on-surface-variant/90 mt-1">
+                {t.updates.lastCheckedLabel}:{" "}
+                <span className="font-mono">
+                  {updateInfo?.checkedAt
+                    ? new Date(updateInfo.checkedAt).toLocaleString()
+                    : t.updates.neverChecked}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCheckForUpdates}
+            disabled={checkingUpdates || downloadingUpdate}
+            className="h-10 px-4 rounded-full bg-primary text-on-primary text-xs sm:text-sm font-bold disabled:opacity-60 inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            <Icon
+              name={checkingUpdates ? "hourglass_top" : "refresh"}
+              size={18}
+            />
+            <span>
+              {checkingUpdates ? t.updates.checkingBtn : t.updates.checkNowBtn}
+            </span>
+          </button>
+        </div>
+
+        {/* Check on startup toggle */}
+        <label className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/45 cursor-pointer select-none">
+          <div className="space-y-0.5 min-w-0">
+            <div className="text-sm font-semibold text-on-surface">
+              {t.updates.checkOnStartupLabel}
+            </div>
+            <div className="text-xs text-on-surface-variant">
+              {t.updates.checkOnStartupDesc}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="clipo-switch"
+            checked={settings.checkUpdatesOnStartup}
+            onChange={(e) =>
+              onUpdateSettings({
+                checkUpdatesOnStartup: e.target.checked,
+                startupUpdateChoiceAsked: true,
+              })
+            }
+          />
+        </label>
+
+        {/* Update check error */}
+        {updateError && !checkingUpdates && (
+          <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-error-container text-on-error-container text-xs">
+            <Icon name="error" filled size={18} className="shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold">{t.updates.errorTitle}</div>
+              <div className="break-words opacity-90">{updateError}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Up to date state */}
+        {updateInfo && !updateInfo.updateAvailable && !checkingUpdates && !updateError && (
+          <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-[var(--md-sys-color-ok-container)] text-[var(--md-sys-color-on-ok-container)] text-xs">
+            <Icon name="check_circle" filled size={18} className="shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold">{t.updates.upToDateTitle}</div>
+              <div className="opacity-90">
+                {t.updates.upToDateDesc} (v{updateInfo.latestVersion})
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Update available card */}
+        {updateInfo && updateInfo.updateAvailable && (
+          <div className="rounded-2xl bg-surface-container-low border border-primary/40 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Icon name="new_releases" filled size={20} className="text-primary" />
+                <span className="text-sm font-bold text-on-surface">
+                  {t.updates.availableTitle}:{" "}
+                  <span className="font-mono text-primary">
+                    v{updateInfo.latestVersion}
+                  </span>
+                </span>
+                {updateInfo.expectedSha256 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--md-sys-color-ok-container)] text-[var(--md-sys-color-on-ok-container)] text-[11px] font-semibold">
+                    <Icon name="verified_user" filled size={12} />
+                    <span>{t.updates.sha256Badge}</span>
+                  </span>
+                )}
+              </div>
+              {updateInfo.assetName && (
+                <span className="text-[11px] font-mono text-on-surface-variant">
+                  {updateInfo.assetName}
+                  {updateInfo.assetSize
+                    ? ` (${formatBytes(updateInfo.assetSize)})`
+                    : ""}
+                </span>
+              )}
+            </div>
+
+            {updateInfo.releaseNotes.trim() && (
+              <div className="rounded-xl bg-surface-container border border-outline-variant/45 p-3 max-h-44 overflow-y-auto text-xs text-on-surface whitespace-pre-wrap leading-relaxed">
+                {updateInfo.releaseNotes.trim()}
+              </div>
+            )}
+
+            {updateInfo.isPortable && (
+              <p className="text-xs text-on-surface-variant">
+                {t.updates.portableNotice}
+              </p>
+            )}
+
+            {downloadingUpdate && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span role="status" aria-live="polite" className="font-semibold">
+                    {updateProgress?.stage === "verifying"
+                      ? t.updates.stageVerifying
+                      : updateProgress?.stage === "launching"
+                      ? t.updates.stageLaunching
+                      : updateProgress?.stage === "completed"
+                      ? t.updates.stageCompleted
+                      : t.updates.stageDownloading}
+                  </span>
+                  {updateProgress &&
+                    updateProgress.stage === "downloading" &&
+                    updateProgress.totalBytes != null &&
+                    updateProgress.totalBytes > 0 && (
+                      <span className="font-mono font-bold text-primary">
+                        {Math.round(updateProgress.percent)}%
+                      </span>
+                    )}
+                </div>
+                <progress
+                  className="clipo-progress"
+                  aria-label={t.updates.stageDownloading}
+                  max={100}
+                  value={
+                    updateProgress?.stage === "verifying" ||
+                    updateProgress?.stage === "launching" ||
+                    updateProgress?.stage === "completed"
+                      ? 100
+                      : updateProgress &&
+                        updateProgress.stage === "downloading" &&
+                        updateProgress.totalBytes != null &&
+                        updateProgress.totalBytes > 0
+                      ? Math.min(100, Math.max(0, updateProgress.percent))
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-0.5">
+              {!updateInfo.isPortable &&
+              updateInfo.assetUrl &&
+              (updateInfo.assetKind === "nsis" ||
+                updateInfo.assetKind === "msi") ? (
+                <button
+                  type="button"
+                  disabled={downloadingUpdate}
+                  onClick={() => onDownloadAndInstallUpdate(updateInfo)}
+                  className="h-9 px-4 rounded-full bg-primary text-on-primary text-xs font-bold disabled:opacity-60 inline-flex items-center gap-1.5"
+                >
+                  <Icon
+                    name={downloadingUpdate ? "hourglass_top" : "download"}
+                    size={16}
+                  />
+                  <span>{t.updates.downloadAndInstallBtn}</span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => onOpenReleasePage(updateInfo.releaseUrl)}
+                className="h-9 px-4 rounded-full bg-surface-container-highest hover:bg-primary-container hover:text-on-primary-container text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Icon name="open_in_new" size={16} />
+                <span>{t.updates.viewOnGithubBtn}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* About Clipo */}
       <section className="rounded-[28px] bg-surface-container border border-outline-variant/55 p-5 sm:p-6 flex flex-col sm:flex-row items-start gap-4">
         <ClipoLogo size={54} className="shrink-0" />
@@ -560,7 +790,7 @@ export function SettingsView({
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-bold text-on-surface">{t.appName}</h2>
             <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold font-mono">
-              v0.1.2
+              v{appVersion}
             </span>
             <span className="px-2.5 py-0.5 rounded-full bg-surface-container-highest text-on-surface-variant text-xs font-semibold">
               GPL-3.0

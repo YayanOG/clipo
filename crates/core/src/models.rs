@@ -370,6 +370,10 @@ pub struct AppSettings {
     pub cookies_from_browser: Option<String>,
     pub sponsorblock_default: Option<String>,
     pub clipboard_auto_detect: bool,
+    #[serde(default)]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub startup_update_choice_asked: bool,
 }
 
 impl Default for AppSettings {
@@ -399,6 +403,8 @@ impl Default for AppSettings {
             cookies_from_browser: None,
             sponsorblock_default: None,
             clipboard_auto_detect: true,
+            check_updates_on_startup: false,
+            startup_update_choice_asked: false,
         }
     }
 }
@@ -440,4 +446,52 @@ pub struct CookieTestResult {
     pub ok: bool,
     pub profile_name: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateAssetKind {
+    Nsis,
+    Msi,
+    Portable,
+    ReleasePage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub tag_name: String,
+    pub release_name: String,
+    pub release_notes: String,
+    pub release_url: String,
+    pub published_at: Option<String>,
+    pub update_available: bool,
+    pub is_portable: bool,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub asset_kind: UpdateAssetKind,
+    pub expected_sha256: Option<String>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgressEvent {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadResult {
+    pub file_path: String,
+    pub sha256: String,
+    pub verified: bool,
+    pub launched: bool,
 }

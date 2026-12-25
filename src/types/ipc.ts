@@ -238,6 +238,8 @@ export interface AppSettings {
   cookiesFromBrowser: string | null;
   sponsorblockDefault: string | null;
   clipboardAutoDetect: boolean;
+  checkUpdatesOnStartup: boolean;
+  startupUpdateChoiceAsked: boolean;
 }
 
 export interface CookieProfileInfo {
@@ -260,4 +262,39 @@ export interface CookieTestResult {
   ok: boolean;
   profileName: string;
   message: string;
+}
+
+export type UpdateAssetKind = "nsis" | "msi" | "portable" | "releasepage";
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  tagName: string;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt: string | null;
+  updateAvailable: boolean;
+  isPortable: boolean;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number | null;
+  assetKind: UpdateAssetKind;
+  expectedSha256: string | null;
+  checkedAt: string;
+}
+
+export interface UpdateDownloadProgressEvent {
+  stage: "downloading" | "verifying" | "launching" | "completed" | "failed";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  message: string;
+}
+
+export interface UpdateDownloadResult {
+  filePath: string;
+  sha256: string;
+  verified: boolean;
+  launched: boolean;
 }
