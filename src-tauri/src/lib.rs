@@ -1,4 +1,5 @@
 pub mod commands;
+mod crash;
 
 use std::sync::Arc;
 
@@ -17,14 +18,30 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    crash::install_panic_hook();
+
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let app_data_dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&app_data_dir)?;
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| std::io::Error::other(format!("Failed to resolve app data directory: {e}")))?;
+            std::fs::create_dir_all(&app_data_dir).map_err(|e| {
+                std::io::Error::other(format!(
+                    "Failed to create app data directory '{}': {e}",
+                    app_data_dir.display()
+                ))
+            })?;
 
-            let db = Database::open(&app_data_dir.join("clipo.db"))?;
+            let db_path = app_data_dir.join("clipo.db");
+            let db = Database::open(&db_path).map_err(|e| {
+                std::io::Error::other(format!(
+                    "Failed to open SQLite database '{}': {e}",
+                    db_path.display()
+                ))
+            })?;
             let settings = db.get_settings().unwrap_or_default();
             let _ = std::fs::create_dir_all(&settings.download_dir);
 
@@ -48,12 +65,13 @@ pub fn run() {
                 }
             });
 
-            let queue_for_init = queue.clone();
+            let queue_for_dispatch = queue.clone();
             let initial_max_concurrent = settings.max_concurrent.max(1);
             tauri::async_runtime::spawn(async move {
-                queue_for_init
+                queue_for_dispatch
                     .set_max_concurrent(initial_max_concurrent)
                     .await;
+                queue_for_dispatch.run_dispatcher().await;
             });
 
             app.manage(AppState {
@@ -88,7 +106,11 @@ pub fn run() {
             commands::get_settings,
             commands::update_settings,
             commands::open_path_in_explorer,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running Clipo Tauri application");
+        ]);
+
+    if let Err(err) = builder.run(tauri::generate_context!()) {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        crash::record_fatal_error("Startup Error", &err.to_string(), &bt);
+        std::process::exit(1);
+    }
 }

@@ -629,7 +629,7 @@ export function SettingsView({
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-bold text-on-surface">{t.appName}</h2>
             <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold font-mono">
-              v0.1.0
+              v0.1.1
             </span>
             <span className="px-2.5 py-0.5 rounded-full bg-surface-container-highest text-on-surface-variant text-xs font-semibold">
               GPL-3.0

@@ -476,9 +476,10 @@ dependencies = [
 
 [[package]]
 name = "clipo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "clipo-core",
  "serde",
  "serde_json",
@@ -491,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "clipo-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",

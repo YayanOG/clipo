@@ -197,7 +197,11 @@ export function QueueView({
             return (
               <article
                 key={item.id}
-                className="rounded-[24px] bg-surface-container border border-outline-variant/55 overflow-hidden flex flex-col shadow-sm"
+                className={`rounded-[20px] bg-surface-container overflow-hidden flex flex-col shadow-sm border transition-colors ${
+                  item.status === "running"
+                    ? "border-primary/50 bg-primary-container/20"
+                    : "border-outline-variant/55"
+                }`}
               >
                 <div className="p-4 flex gap-3.5 items-start">
                   {/* Thumbnail */}
@@ -235,20 +239,24 @@ export function QueueView({
 
                     {/* Progress Stats */}
                     <div className="pt-1 space-y-1.5">
-                      <div className="w-full h-2 rounded-full bg-surface-container-highest overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-[width] duration-200 ${
-                            item.status === "failed"
-                              ? "bg-error"
-                              : item.status === "completed"
-                              ? "bg-primary"
-                              : item.status === "paused"
-                              ? "bg-tertiary"
-                              : "bg-primary"
-                          }`}
-                          style={{ width: `${item.status === "completed" ? 100 : pct}%` }}
-                        />
-                      </div>
+                      {item.status === "running" && pct < 0.5 ? (
+                        <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
+                      ) : (
+                        <div className="w-full h-2 rounded-full bg-surface-container-highest overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-200 ${
+                              item.status === "failed"
+                                ? "bg-error"
+                                : item.status === "completed"
+                                ? "bg-primary"
+                                : item.status === "paused"
+                                ? "bg-tertiary"
+                                : "bg-primary"
+                            }`}
+                            style={{ width: `${item.status === "completed" ? 100 : pct}%` }}
+                          />
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono text-on-surface-variant">
                         <span className="font-bold text-on-surface">
                           {item.status === "completed" ? "100.0%" : `${pct.toFixed(1)}%`}
@@ -289,7 +297,7 @@ export function QueueView({
                       <button
                         type="button"
                         onClick={() => onPause(item.id)}
-                        className="h-8 px-3 rounded-full bg-surface-container-high hover:bg-surface-container-highest text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                        className="h-8 px-3 rounded-[14px] bg-surface-container-high hover:bg-surface-container-highest text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                         title={t.queue.pause}
                       >
                         <Icon name="pause" size={16} />
@@ -301,7 +309,7 @@ export function QueueView({
                       <button
                         type="button"
                         onClick={() => onResume(item.id)}
-                        className="h-8 px-3 rounded-full bg-primary-container text-on-primary-container hover:brightness-95 text-xs font-semibold inline-flex items-center gap-1 transition-all"
+                        className="h-8 px-3 rounded-[14px] bg-primary-container text-on-primary-container hover:brightness-95 text-xs font-semibold inline-flex items-center gap-1 transition-all"
                         title={t.queue.resume}
                       >
                         <Icon name="play_arrow" filled size={16} />
@@ -315,7 +323,7 @@ export function QueueView({
                       <button
                         type="button"
                         onClick={() => onCancel(item.id)}
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-error-container hover:text-on-error-container transition-colors"
+                        className="w-8 h-8 rounded-[14px] flex items-center justify-center text-on-surface-variant hover:bg-error-container hover:text-on-error-container transition-colors"
                         title={t.common.cancel}
                         aria-label={t.common.cancel}
                       >

@@ -40,8 +40,8 @@ export default {
         "surface-container-highest": "var(--md-sys-color-surface-container-highest)",
       },
       fontFamily: {
-        sans: ['"Plus Jakarta Sans"', '"Segoe UI"', "system-ui", "sans-serif"],
-        mono: ['"JetBrains Mono"', '"Cascadia Code"', "ui-monospace", "monospace"],
+        sans: ['"Plus Jakarta Sans Variable"', '"Plus Jakarta Sans"', '"Segoe UI"', "system-ui", "sans-serif"],
+        mono: ['"JetBrains Mono Variable"', '"JetBrains Mono"', '"Cascadia Code"', "ui-monospace", "monospace"],
       },
       borderRadius: {
         "m3-xs": "4px",

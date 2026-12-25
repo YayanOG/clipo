@@ -269,13 +269,13 @@ export function HomeView({
                 key={p.id}
                 type="button"
                 onClick={() => onProviderChange(p.id)}
-                className={`h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold border whitespace-nowrap transition-colors shrink-0 ${
+                className={`h-8 px-3.5 rounded-[10px] inline-flex items-center gap-1.5 text-xs font-semibold border whitespace-nowrap transition-colors shrink-0 ${
                   active
                     ? "bg-secondary-container text-on-secondary-container border-primary/35"
                     : "bg-surface-container-low text-on-surface-variant border-outline-variant/60 hover:bg-surface-container-high hover:text-on-surface"
                 }`}
               >
-                <Icon name={p.icon} filled={active} size={16} />
+                <Icon name={active ? "check" : p.icon} filled={active} size={16} />
                 <span>{p.label}</span>
               </button>
             );
@@ -552,7 +552,7 @@ export function HomeView({
             {searchResults.entries.map((entry) => (
               <article
                 key={`${entry.id}-${entry.index}`}
-                className="rounded-[24px] bg-surface-container border border-outline-variant/50 overflow-hidden flex flex-col hover:border-primary/40 transition-colors"
+                className="rounded-[20px] bg-surface-container border border-outline-variant/50 overflow-hidden flex flex-col hover:border-primary/40 hover:shadow-md transition-all"
               >
                 <div className="relative bg-surface-container-highest">
                   {entry.thumbnail ? (

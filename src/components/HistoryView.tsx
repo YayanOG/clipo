@@ -149,7 +149,7 @@ export function HistoryView({
             return (
               <article
                 key={item.id}
-                className="rounded-[24px] bg-surface-container border border-outline-variant/50 overflow-hidden flex flex-col hover:border-primary/40 transition-colors"
+                className="rounded-[20px] bg-surface-container border border-outline-variant/50 overflow-hidden flex flex-col hover:border-primary/40 hover:shadow-md transition-all"
               >
                 <div className="relative bg-surface-container-highest">
                   {item.thumbnail ? (

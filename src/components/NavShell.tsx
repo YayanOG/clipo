@@ -210,29 +210,18 @@ export function NavShell({
           })}
         </nav>
 
-        {/* Bottom Rail Controls */}
+        {/* Bottom Rail Version Badge */}
         <div
-          className={`p-3 flex flex-col gap-2 border-t border-outline-variant/40 ${
-            expanded ? "lg:flex-row lg:items-center lg:justify-between" : "items-center"
+          className={`p-3 flex items-center border-t border-outline-variant/40 ${
+            expanded ? "lg:justify-between justify-center" : "justify-center"
           }`}
         >
-          <button
-            type="button"
-            onClick={onToggleLanguage}
-            className="h-9 px-2.5 rounded-full bg-surface-container-high hover:bg-surface-container-highest text-on-surface text-xs font-bold tracking-wide transition-colors"
-            title={language === "es" ? "Switch to English" : "Cambiar a Español"}
+          <span
+            className="inline-flex items-center px-2.5 py-1 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-mono font-semibold border border-outline-variant/40"
+            title={`${t.appName} v0.1.1`}
           >
-            {language === "es" ? "ES" : "EN"}
-          </button>
-          <button
-            type="button"
-            onClick={onCycleTheme}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors"
-            title={`${t.common.toggleTheme}: ${t.theme[themeMode]}`}
-            aria-label={`${t.common.toggleTheme}: ${t.theme[themeMode]}`}
-          >
-            <Icon name={getThemeIcon(themeMode)} size={20} />
-          </button>
+            v0.1.1
+          </span>
         </div>
       </aside>
 
@@ -284,7 +273,7 @@ export function NavShell({
         </header>
 
         {/* Scrollable View Body */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-28 sm:pb-8">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-36 sm:pb-8">
           <div className="w-full max-w-[1380px] mx-auto px-4 sm:px-6 py-4 sm:py-6">
             {children}
           </div>
@@ -318,7 +307,7 @@ export function NavShell({
               aria-current={isActive ? "page" : undefined}
             >
               <span
-                className={`relative flex items-center justify-center w-14 h-8 rounded-full transition-colors ${
+                className={`relative flex items-center justify-center w-16 h-8 rounded-full transition-colors ${
                   isActive
                     ? "bg-secondary-container text-on-secondary-container"
                     : "text-on-surface-variant"

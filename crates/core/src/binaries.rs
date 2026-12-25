@@ -15,7 +15,7 @@ const YTDLP_WIN_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/do
 const FFMPEG_WIN_ZIP_URL: &str =
     "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
 const ARIA2_RELEASE_API_URL: &str = "https://api.github.com/repos/aria2/aria2/releases/latest";
-const USER_AGENT: &str = "Clipo/0.1.0";
+const USER_AGENT: &str = concat!("Clipo/", env!("CARGO_PKG_VERSION"));
 
 pub struct BinaryManager {
     bin_dir: PathBuf,

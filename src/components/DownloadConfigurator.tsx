@@ -86,6 +86,7 @@ export function DownloadConfigurator({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(true);
+  const [urlCopied, setUrlCopied] = useState(false);
 
   useEffect(() => {
     if (!open || !metadata) return;
@@ -278,6 +279,18 @@ export function DownloadConfigurator({
     }
   };
 
+  const handleCopySourceUrl = async () => {
+    const sourceUrl = metadata?.webpageUrl || metadata?.url;
+    if (!sourceUrl) return;
+    try {
+      await navigator.clipboard.writeText(sourceUrl);
+      setUrlCopied(true);
+      window.setTimeout(() => setUrlCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const handleSubmit = async () => {
     if (!buildRequest || submitting) return;
     setSubmitting(true);
@@ -363,6 +376,23 @@ export function DownloadConfigurator({
                 </span>
               )}
             </div>
+          </div>
+
+          {/* Source URL pill bar (1:1 bottom_sheet_link equivalent) */}
+          <div className="flex items-center gap-2 h-10 pl-3.5 pr-1.5 rounded-full bg-surface-container border border-outline-variant/50">
+            <Icon name="link" size={16} className="text-primary shrink-0" />
+            <span className="flex-1 min-w-0 text-xs font-mono text-on-surface-variant truncate">
+              {metadata.webpageUrl || metadata.url}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopySourceUrl}
+              className="h-7 px-2.5 rounded-full bg-surface-container-highest hover:bg-primary-container hover:text-on-primary-container text-[11px] font-semibold inline-flex items-center gap-1 transition-colors shrink-0"
+              title={t.common.copy}
+            >
+              <Icon name={urlCopied ? "check" : "content_copy"} size={13} />
+              <span>{urlCopied ? t.common.copied : t.common.copy}</span>
+            </button>
           </div>
 
           {/* Editable Title & Author */}

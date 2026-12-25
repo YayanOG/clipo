@@ -8,7 +8,7 @@ use chrono::Utc;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -24,6 +24,7 @@ pub struct QueueEngine {
     progress_tx: broadcast::Sender<QueueProgressEvent>,
     max_concurrent: AtomicUsize,
     active_count: AtomicUsize,
+    dispatcher_started: AtomicBool,
     notify: Arc<Notify>,
     active_pids: Mutex<HashMap<String, u32>>,
     cancel_flags: Mutex<HashMap<String, QueueStatus>>,
@@ -57,24 +58,25 @@ impl QueueEngine {
             .map(|s| s.max_concurrent.max(1))
             .unwrap_or(3);
 
-        let engine = Arc::new(Self {
+        Arc::new(Self {
             db,
             binaries,
             progress_tx,
             max_concurrent: AtomicUsize::new(max_concurrent),
             active_count: AtomicUsize::new(0),
+            dispatcher_started: AtomicBool::new(false),
             notify: Arc::new(Notify::new()),
             active_pids: Mutex::new(HashMap::new()),
             cancel_flags: Mutex::new(HashMap::new()),
             resume_set: Mutex::new(HashSet::new()),
-        });
+        })
+    }
 
-        let bg = Arc::clone(&engine);
-        tokio::spawn(async move {
-            dispatch_loop(bg).await;
-        });
-
-        engine
+    pub async fn run_dispatcher(self: Arc<Self>) {
+        if self.dispatcher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        dispatch_loop(self).await;
     }
 
     fn emit(&self, item: &QueueItem, line: Option<String>) {
@@ -601,5 +603,20 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
             let _ = engine.db.upsert_queue_item(&item);
             engine.emit(&item, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_engine_new_does_not_require_tokio_runtime() {
+        let db = Database::open_in_memory().unwrap();
+        let binaries = Arc::new(BinaryManager::new(
+            std::env::temp_dir().join("clipo-test-queue-bin"),
+        ));
+        let (tx, _) = broadcast::channel(16);
+        let _engine = QueueEngine::new(db, binaries, tx);
     }
 }

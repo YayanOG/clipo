@@ -263,8 +263,8 @@
   --md-sys-color-on-error: #690005;
   --md-sys-color-error-container: #93000A;
   --md-sys-color-on-error-container: #FFDAD6;
-  --md-sys-color-ok-container: #123F21;
-  --md-sys-color-on-ok-container: #B5F0C5;
+  --md-sys-color-ok-container: #1E4D2B;
+  --md-sys-color-on-ok-container: #B4F1C3;
 }
 
 /* Blue Dark */
@@ -521,8 +521,8 @@
     --md-sys-color-on-error: #690005;
     --md-sys-color-error-container: #93000A;
     --md-sys-color-on-error-container: #FFDAD6;
-    --md-sys-color-ok-container: #123F21;
-    --md-sys-color-on-ok-container: #B5F0C5;
+    --md-sys-color-ok-container: #1E4D2B;
+    --md-sys-color-on-ok-container: #B4F1C3;
     --md-sys-color-primary: #B0C6FF;
     --md-sys-color-on-primary: #002D6F;
     --md-sys-color-primary-container: #00429B;
@@ -759,7 +759,8 @@
    (YTDLnis Pure.* styles)
    =========================== */
 
-:root[data-theme-mode="amoled"] {
+:root[data-theme-mode="amoled"],
+:root[data-theme-mode="amoled"][data-accent] {
   --md-sys-color-background: #000000;
   --md-sys-color-surface: #000000;
   --md-sys-color-surface-container-lowest: #000000;
@@ -847,7 +848,7 @@ body,
 body {
   background-color: var(--md-sys-color-background);
   color: var(--md-sys-color-on-surface);
-  font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   transition: background-color 180ms ease, color 180ms ease;
@@ -1028,6 +1029,31 @@ dialog[open] > .clipo-dialog-panel {
 @keyframes clipoShimmer {
   100% {
     transform: translateX(100%);
+  }
+}
+
+/* Material 3 indeterminate progress bar (running downloads at 0%) */
+.clipo-indeterminate-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.clipo-indeterminate-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  border-radius: 9999px;
+  background-color: var(--md-sys-color-primary);
+  animation: clipoIndeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes clipoIndeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(300%);
   }
 }
 

@@ -738,10 +738,10 @@ fn parse_bytes_field(raw: &str) -> Option<u64> {
 }
 
 fn parse_human_size(raw: &str) -> Option<u64> {
-    static SIZE_RE: OnceLock<Regex> = OnceLock::new();
-    let re = SIZE_RE.get_or_init(|| {
-        Regex::new(r"(?i)^([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)$").expect("valid size regex")
-    });
+    static SIZE_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = SIZE_RE
+        .get_or_init(|| Regex::new(r"(?i)^([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)$").ok())
+        .as_ref()?;
     let caps = re.captures(raw.trim())?;
     let val: f64 = caps.get(1)?.as_str().parse().ok()?;
     let unit = caps.get(2)?.as_str().to_ascii_lowercase();
@@ -790,13 +790,15 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
         });
     }
 
-    static FALLBACK_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FALLBACK_RE.get_or_init(|| {
-        Regex::new(
-            r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([0-9.]+[A-Za-z]+)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?",
-        )
-        .expect("valid fallback progress regex")
-    });
+    static FALLBACK_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = FALLBACK_RE
+        .get_or_init(|| {
+            Regex::new(
+                r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([0-9.]+[A-Za-z]+)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?",
+            )
+            .ok()
+        })
+        .as_ref()?;
 
     if let Some(caps) = re.captures(trimmed) {
         let percent = caps
