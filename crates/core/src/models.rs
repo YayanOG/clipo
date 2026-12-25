@@ -143,6 +143,15 @@ impl FromStr for DownloadMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadEngine {
+    #[default]
+    Auto,
+    Native,
+    Aria2c,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QueueStatus {
@@ -234,6 +243,10 @@ pub struct EnqueueRequest {
     pub cookies_file: Option<String>,
     pub cookies_from_browser: Option<String>,
     pub use_aria2c: bool,
+    #[serde(default)]
+    pub download_engine: Option<DownloadEngine>,
+    #[serde(default)]
+    pub concurrent_fragments: Option<u8>,
     pub custom_args: Option<String>,
     pub template_id: Option<i64>,
     pub playlist_items: Option<String>,
@@ -250,6 +263,8 @@ pub struct QueueItem {
     pub duration: Option<f64>,
     pub mode: DownloadMode,
     pub status: QueueStatus,
+    #[serde(default)]
+    pub phase: Option<String>,
     pub percent: f64,
     pub speed: Option<String>,
     pub eta: Option<String>,
@@ -269,6 +284,8 @@ pub struct QueueItem {
 pub struct QueueProgressEvent {
     pub id: String,
     pub status: QueueStatus,
+    #[serde(default)]
+    pub phase: Option<String>,
     pub percent: f64,
     pub speed: Option<String>,
     pub eta: Option<String>,
@@ -349,6 +366,14 @@ pub enum AppLanguage {
     En,
 }
 
+fn default_concurrent_fragments() -> u8 {
+    8
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -364,6 +389,12 @@ pub struct AppSettings {
     pub embed_thumbnail: bool,
     pub embed_chapters: bool,
     pub use_aria2c: bool,
+    #[serde(default)]
+    pub download_engine: DownloadEngine,
+    #[serde(default = "default_concurrent_fragments")]
+    pub concurrent_fragments: u8,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray_on_active_downloads: bool,
     #[serde(default)]
     pub use_cookies: bool,
     pub cookies_file: Option<String>,
@@ -398,6 +429,9 @@ impl Default for AppSettings {
             embed_thumbnail: true,
             embed_chapters: true,
             use_aria2c: false,
+            download_engine: DownloadEngine::Auto,
+            concurrent_fragments: 8,
+            minimize_to_tray_on_active_downloads: true,
             use_cookies: false,
             cookies_file: None,
             cookies_from_browser: None,
@@ -417,6 +451,8 @@ pub struct ParsedProgress {
     pub total_bytes: Option<u64>,
     pub speed: Option<String>,
     pub eta: Option<String>,
+    #[serde(default)]
+    pub phase: Option<String>,
 }
 
 /// Safe metadata about a saved cookie profile. Never contains cookie values.

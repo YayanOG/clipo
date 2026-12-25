@@ -1,6 +1,8 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import pkg from "../../package.json";
 import type {
   AppSettings,
   BinaryInfo,
@@ -43,6 +45,9 @@ const DEFAULT_BROWSER_SETTINGS: AppSettings = {
   embedThumbnail: true,
   embedChapters: true,
   useAria2c: false,
+  downloadEngine: "auto",
+  concurrentFragments: 8,
+  minimizeToTrayOnActiveDownloads: true,
   useCookies: false,
   cookiesFile: null,
   cookiesFromBrowser: null,
@@ -357,8 +362,16 @@ export async function clearCookieBrowserSession(): Promise<void> {
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "0.1.3";
-  return invoke<string>("get_app_version", {});
+  if (!isTauriRuntime()) return pkg.version;
+  try {
+    return await getVersion();
+  } catch {
+    try {
+      return await invoke<string>("get_app_version", {});
+    } catch {
+      return pkg.version;
+    }
+  }
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo> {

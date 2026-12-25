@@ -2,13 +2,22 @@ pub mod commands;
 mod cookie_browser;
 mod crash;
 
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use clipo_core::{
     binaries::BinaryManager, db::Database, extractor::Extractor, queue::QueueEngine,
     updater::AppUpdater, QueueProgressEvent,
 };
-use tauri::{Emitter, Manager};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager,
+};
+
+const TRAY_ICON_ID: &str = "clipo-tray";
 
 pub struct AppState {
     pub db: Database,
@@ -16,6 +25,29 @@ pub struct AppState {
     pub extractor: Extractor,
     pub queue: Arc<QueueEngine>,
     pub updater: Arc<AppUpdater>,
+    pub is_quitting: Arc<AtomicBool>,
+}
+
+fn restore_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn format_tray_tooltip(active_count: usize, avg_percent: Option<f64>) -> String {
+    match active_count {
+        0 => "Clipo".to_string(),
+        1 => match avg_percent {
+            Some(p) if p > 0.0 => format!("Clipo — 1 descarga en curso ({:.0}%)", p.round()),
+            _ => "Clipo — 1 descarga en curso".to_string(),
+        },
+        n => match avg_percent {
+            Some(p) if p > 0.0 => format!("Clipo — {n} descargas en curso ({:.0}%)", p.round()),
+            _ => format!("Clipo — {n} descargas en curso"),
+        },
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -53,14 +85,74 @@ pub fn run() {
 
             let (progress_tx, _) = tokio::sync::broadcast::channel::<QueueProgressEvent>(512);
             let queue = QueueEngine::new(db.clone(), binaries.clone(), progress_tx.clone());
+            let is_quitting = Arc::new(AtomicBool::new(false));
+
+            let open_item = MenuItem::with_id(app, "tray-open", "Abrir Clipo", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(
+                app,
+                "tray-quit",
+                "Salir completamente",
+                true,
+                None::<&str>,
+            )?;
+            let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
+                .menu(&tray_menu)
+                .tooltip("Clipo")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray-open" => {
+                        restore_main_window(app);
+                    }
+                    "tray-quit" => {
+                        let app_handle = app.clone();
+                        let state = app.state::<AppState>();
+                        state.is_quitting.store(true, Ordering::SeqCst);
+                        let queue = state.queue.clone();
+                        tauri::async_runtime::spawn(async move {
+                            queue.shutdown_all_processes().await;
+                            app_handle.exit(0);
+                        });
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        restore_main_window(tray.app_handle());
+                    }
+                    _ => {}
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let tray_icon = tray_builder.build(app)?;
 
             let app_handle = app.handle().clone();
+            let queue_for_tray = queue.clone();
             let mut progress_rx = progress_tx.subscribe();
             tauri::async_runtime::spawn(async move {
+                let mut last_tooltip = String::from("Clipo");
                 loop {
                     match progress_rx.recv().await {
                         Ok(event) => {
                             let _ = app_handle.emit("queue://progress", &event);
+                            let (active_count, avg_percent) =
+                                queue_for_tray.active_downloads_summary();
+                            let tooltip = format_tray_tooltip(active_count, avg_percent);
+                            if tooltip != last_tooltip {
+                                let _ = tray_icon.set_tooltip(Some(&tooltip));
+                                last_tooltip = tooltip;
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -83,9 +175,30 @@ pub fn run() {
                 extractor,
                 queue,
                 updater,
+                is_quitting,
             });
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                if state.is_quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                let minimize_enabled = state
+                    .db
+                    .get_settings()
+                    .map(|s| s.minimize_to_tray_on_active_downloads)
+                    .unwrap_or(true);
+                if minimize_enabled && state.queue.has_active_downloads() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::check_binaries,

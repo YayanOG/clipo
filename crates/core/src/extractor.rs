@@ -1,7 +1,7 @@
 use crate::binaries::BinaryManager;
 use crate::models::{
-    DownloadMode, EnqueueRequest, MediaChapter, MediaFormat, MediaMetadata, ParsedProgress,
-    PlaylistEntryMetadata, SubtitleTrack,
+    AppSettings, DownloadEngine, DownloadMode, EnqueueRequest, MediaChapter, MediaFormat,
+    MediaMetadata, ParsedProgress, PlaylistEntryMetadata, SubtitleTrack,
 };
 use crate::process_util::configure_tokio_command_no_window;
 use anyhow::{anyhow, Context, Result};
@@ -15,6 +15,80 @@ use std::sync::{Arc, OnceLock};
 pub const PROGRESS_TEMPLATE: &str = "download:CLIPO_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s";
 pub const AFTER_MOVE_TEMPLATE: &str = "after_move:CLIPO_FILE|%(filepath)s";
 const DEFAULT_FILENAME_TEMPLATE: &str = "%(title)s [%(id)s].%(ext)s";
+const ARIA2C_DOWNLOADER_ARGS: &str = "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=1 --console-log-level=notice";
+
+/// Returns `true` only for non-streaming direct file URLs where aria2c excels.
+pub fn is_direct_download_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or("");
+    if without_scheme.is_empty() {
+        return false;
+    }
+
+    let (authority, rest) = match without_scheme.find('/') {
+        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
+        None => return false,
+    };
+
+    let host = authority
+        .split('@')
+        .next_back()
+        .unwrap_or(authority)
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+
+    const STREAMING_HOSTS: [&str; 11] = [
+        "youtube",
+        "youtu.be",
+        "vimeo",
+        "dailymotion",
+        "twitch",
+        "reddit",
+        "tiktok",
+        "twitter",
+        "x.com",
+        "instagram",
+        "facebook",
+    ];
+    if STREAMING_HOSTS.iter().any(|h| host.contains(h)) {
+        return false;
+    }
+
+    let path = rest
+        .split('#')
+        .next()
+        .unwrap_or(rest)
+        .split('?')
+        .next()
+        .unwrap_or(rest)
+        .to_ascii_lowercase();
+
+    const DIRECT_EXTS: [&str; 10] = [
+        ".mp4", ".mkv", ".webm", ".mov", ".mp3", ".m4a", ".flac", ".wav", ".zip", ".bin",
+    ];
+    DIRECT_EXTS.iter().any(|ext| path.ends_with(ext))
+}
+
+fn push_native_speed_args(args: &mut Vec<String>, fragments: u8) {
+    args.push("--concurrent-fragments".to_string());
+    args.push(fragments.clamp(1, 16).to_string());
+    args.push("--retries".to_string());
+    args.push("infinite".to_string());
+    args.push("--fragment-retries".to_string());
+    args.push("infinite".to_string());
+}
+
+fn push_aria2c_args(args: &mut Vec<String>) {
+    args.push("--downloader".to_string());
+    args.push("aria2c".to_string());
+    args.push("--downloader-args".to_string());
+    args.push(ARIA2C_DOWNLOADER_ARGS.to_string());
+}
 
 pub struct Extractor {
     binaries: Arc<BinaryManager>,
@@ -579,6 +653,22 @@ pub fn build_ytdlp_args(
     default_output_dir: &Path,
     is_resume: bool,
 ) -> Vec<String> {
+    build_ytdlp_args_with_settings(
+        req,
+        binaries,
+        default_output_dir,
+        is_resume,
+        &AppSettings::default(),
+    )
+}
+
+pub fn build_ytdlp_args_with_settings(
+    req: &EnqueueRequest,
+    binaries: &BinaryManager,
+    default_output_dir: &Path,
+    is_resume: bool,
+    settings: &AppSettings,
+) -> Vec<String> {
     // IMPORTANT: `--print` implicitly enables `--quiet` in yt-dlp, which hides all
     // extraction, download, warning, and ffmpeg merge output. Always pass
     // `--no-quiet` and `--no-simulate` so live progress and diagnostics stay visible.
@@ -794,14 +884,33 @@ pub fn build_ytdlp_args(
         }
     }
 
-    if req.use_aria2c
-        && binaries.resolve_binary("aria2c").is_some()
-        && !args.iter().any(|a| a == "--downloader")
-    {
-        args.push("--downloader".to_string());
-        args.push("aria2c".to_string());
-        args.push("--downloader-args".to_string());
-        args.push("aria2c:-x 8 -s 8 -k 1M".to_string());
+    if !args.iter().any(|a| a == "--downloader") {
+        let engine = req.download_engine.unwrap_or(settings.download_engine);
+        let fragments = req
+            .concurrent_fragments
+            .unwrap_or(settings.concurrent_fragments)
+            .clamp(1, 16);
+        let aria2c_available = binaries.resolve_binary("aria2c").is_some();
+
+        match engine {
+            DownloadEngine::Auto => {
+                if is_direct_download_url(&req.url) && aria2c_available {
+                    push_aria2c_args(&mut args);
+                } else {
+                    push_native_speed_args(&mut args, fragments);
+                }
+            }
+            DownloadEngine::Native => {
+                push_native_speed_args(&mut args, fragments);
+            }
+            DownloadEngine::Aria2c => {
+                if aria2c_available {
+                    push_aria2c_args(&mut args);
+                } else {
+                    push_native_speed_args(&mut args, fragments);
+                }
+            }
+        }
     }
 
     if !url_already_present {
@@ -828,7 +937,16 @@ pub fn preview_command(
     binaries: &BinaryManager,
     default_output_dir: &Path,
 ) -> String {
-    let args = build_ytdlp_args(req, binaries, default_output_dir, false);
+    preview_command_with_settings(req, binaries, default_output_dir, &AppSettings::default())
+}
+
+pub fn preview_command_with_settings(
+    req: &EnqueueRequest,
+    binaries: &BinaryManager,
+    default_output_dir: &Path,
+    settings: &AppSettings,
+) -> String {
+    let args = build_ytdlp_args_with_settings(req, binaries, default_output_dir, false, settings);
     let mut parts = Vec::with_capacity(args.len() + 1);
     parts.push("yt-dlp".to_string());
     for arg in args {
@@ -910,6 +1028,63 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
             total_bytes,
             speed,
             eta,
+            phase: Some("downloading".to_string()),
+        });
+    }
+
+    if trimmed.starts_with("[Merger]")
+        || trimmed.starts_with("[VideoRemuxer]")
+        || trimmed.starts_with("[ExtractAudio]")
+        || trimmed.starts_with("[Fixup")
+        || trimmed.contains("Merging formats into")
+        || trimmed.contains("Muxing")
+    {
+        return Some(ParsedProgress {
+            percent: 99.0,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed: None,
+            eta: None,
+            phase: Some("muxing".to_string()),
+        });
+    }
+
+    static ARIA2C_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let aria_re = ARIA2C_RE
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)\[#[0-9a-f]+\s+([0-9]+(?:\.[0-9]+)?[KMGT]?i?B)/([0-9]+(?:\.[0-9]+)?[KMGT]?i?B)\((\d+(?:\.\d+)?)%\)(?:\s+CN:\d+)?(?:\s+DL:([0-9]+(?:\.[0-9]+)?[KMGT]?i?B(?:/s)?))?(?:\s+ETA:([^\s\]]+))?",
+            )
+            .ok()
+        })
+        .as_ref()?;
+
+    if let Some(caps) = aria_re.captures(trimmed) {
+        let downloaded_bytes = caps.get(1).and_then(|m| parse_human_size(m.as_str()));
+        let total_bytes = caps.get(2).and_then(|m| parse_human_size(m.as_str()));
+        let percent = caps
+            .get(3)?
+            .as_str()
+            .parse::<f64>()
+            .ok()?
+            .clamp(0.0, 100.0);
+        let speed = caps.get(4).and_then(|m| {
+            let s = clean_progress_field(m.as_str())?;
+            if s.to_ascii_lowercase().ends_with("/s") {
+                Some(s)
+            } else {
+                Some(format!("{s}/s"))
+            }
+        });
+        let eta = caps.get(5).and_then(|m| clean_progress_field(m.as_str()));
+
+        return Some(ParsedProgress {
+            percent,
+            downloaded_bytes,
+            total_bytes,
+            speed,
+            eta,
+            phase: Some("downloading".to_string()),
         });
     }
 
@@ -917,7 +1092,7 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
     let re = FALLBACK_RE
         .get_or_init(|| {
             Regex::new(
-                r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([0-9.]+[A-Za-z]+)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?",
+                r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([0-9.]+[A-Za-z]+)(?:\s+at\s+([^\s]+))?(?:\s+(?:ETA\s+([^\s]+)|in\s+\S+))?",
             )
             .ok()
         })
@@ -941,6 +1116,7 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
             total_bytes,
             speed,
             eta,
+            phase: Some("downloading".to_string()),
         });
     }
 
@@ -993,6 +1169,8 @@ mod tests {
             cookies_file: None,
             cookies_from_browser: None,
             use_aria2c: false,
+            download_engine: None,
+            concurrent_fragments: None,
             custom_args: None,
             template_id: None,
             playlist_items: None,
@@ -1008,6 +1186,7 @@ mod tests {
         assert_eq!(p.total_bytes, Some(54190080));
         assert_eq!(p.speed.as_deref(), Some("4.12MiB/s"));
         assert_eq!(p.eta.as_deref(), Some("00:04"));
+        assert_eq!(p.phase.as_deref(), Some("downloading"));
     }
 
     #[test]
@@ -1019,6 +1198,7 @@ mod tests {
         assert_eq!(p.total_bytes, Some(8192));
         assert_eq!(p.speed, None);
         assert_eq!(p.eta, None);
+        assert_eq!(p.phase.as_deref(), Some("downloading"));
     }
 
     #[test]
@@ -1030,6 +1210,94 @@ mod tests {
         assert!(p.downloaded_bytes.is_some());
         assert_eq!(p.speed.as_deref(), Some("4.12MiB/s"));
         assert_eq!(p.eta.as_deref(), Some("00:04"));
+        assert_eq!(p.phase.as_deref(), Some("downloading"));
+
+        let done = "[download] 100% of 54.20MiB in 00:12";
+        let p_done = parse_progress_line(done).expect("should parse completed fallback line");
+        assert!((p_done.percent - 100.0).abs() < 0.01);
+        assert!(p_done.total_bytes.is_some());
+        assert_eq!(p_done.speed, None);
+        assert_eq!(p_done.eta, None);
+        assert_eq!(p_done.phase.as_deref(), Some("downloading"));
+    }
+
+    #[test]
+    fn parses_aria2c_progress_lines() {
+        let line = "[#ecd836 590MiB/0.9GiB(59%) CN:8 DL:1.6MiB ETA:3m59s]";
+        let p = parse_progress_line(line).expect("should parse aria2c progress line");
+        assert!((p.percent - 59.0).abs() < 0.01);
+        assert_eq!(p.downloaded_bytes, Some((590.0_f64 * 1024.0 * 1024.0).round() as u64));
+        assert_eq!(p.total_bytes, Some((0.9_f64 * 1024.0 * 1024.0 * 1024.0).round() as u64));
+        assert_eq!(p.speed.as_deref(), Some("1.6MiB/s"));
+        assert_eq!(p.eta.as_deref(), Some("3m59s"));
+        assert_eq!(p.phase.as_deref(), Some("downloading"));
+
+        let no_eta = "[#abc123 12.5MiB/100MiB(12%) CN:16 DL:14.2MiB]";
+        let p2 = parse_progress_line(no_eta).expect("should parse aria2c without ETA");
+        assert!((p2.percent - 12.0).abs() < 0.01);
+        assert_eq!(p2.speed.as_deref(), Some("14.2MiB/s"));
+        assert_eq!(p2.eta, None);
+        assert_eq!(p2.phase.as_deref(), Some("downloading"));
+
+        let zero_bytes = "[#00ff11 0B/50MiB(0%) CN:1 DL:0B]";
+        let p3 = parse_progress_line(zero_bytes).expect("should parse aria2c with 0B");
+        assert!((p3.percent - 0.0).abs() < 0.01);
+        assert_eq!(p3.downloaded_bytes, Some(0));
+        assert_eq!(p3.speed.as_deref(), Some("0B/s"));
+        assert_eq!(p3.phase.as_deref(), Some("downloading"));
+
+        let kib_line = "[#12ab34 512KiB/2GiB(1%) CN:4 DL:256KiB ETA:1h2m]";
+        let p4 = parse_progress_line(kib_line).expect("should parse aria2c KiB/GiB");
+        assert_eq!(p4.downloaded_bytes, Some(512 * 1024));
+        assert_eq!(p4.total_bytes, Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(p4.speed.as_deref(), Some("256KiB/s"));
+        assert_eq!(p4.eta.as_deref(), Some("1h2m"));
+    }
+
+    #[test]
+    fn parses_muxing_progress_lines() {
+        let merger = r#"[Merger] Merging formats into "video.mp4""#;
+        let p = parse_progress_line(merger).expect("should parse merger line");
+        assert!((p.percent - 99.0).abs() < 0.01);
+        assert_eq!(p.phase.as_deref(), Some("muxing"));
+        assert_eq!(p.speed, None);
+        assert_eq!(p.eta, None);
+
+        let muxing = "Muxing streams into output container...";
+        let p2 = parse_progress_line(muxing).expect("should parse muxing line");
+        assert!((p2.percent - 99.0).abs() < 0.01);
+        assert_eq!(p2.phase.as_deref(), Some("muxing"));
+
+        let remux = "[VideoRemuxer] Not remuxing media file";
+        assert_eq!(
+            parse_progress_line(remux).and_then(|p| p.phase),
+            Some("muxing".to_string())
+        );
+
+        let extract = "[ExtractAudio] Destination: track.mp3";
+        assert_eq!(
+            parse_progress_line(extract).and_then(|p| p.phase),
+            Some("muxing".to_string())
+        );
+
+        let fixup = "[FixupM3u8] Fixing MPEG-TS in MP4 container";
+        assert_eq!(
+            parse_progress_line(fixup).and_then(|p| p.phase),
+            Some("muxing".to_string())
+        );
+    }
+
+    #[test]
+    fn detects_direct_download_urls() {
+        assert!(is_direct_download_url("https://cdn.example.com/files/movie.mp4"));
+        assert!(is_direct_download_url("https://files.example.org/archive.zip?token=abc#dl"));
+        assert!(is_direct_download_url("http://mirror.example.net/audio/track.FLAC"));
+        assert!(!is_direct_download_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!is_direct_download_url("https://youtu.be/abc123.mp4"));
+        assert!(!is_direct_download_url("https://vimeo.com/123456.mp4"));
+        assert!(!is_direct_download_url("https://x.com/user/video.mp4"));
+        assert!(!is_direct_download_url("https://cdn.example.com/watch?id=123"));
+        assert!(!is_direct_download_url("not-a-url"));
     }
 
     #[test]
@@ -1166,15 +1434,28 @@ mod tests {
     }
 
     #[test]
-    fn aria2c_flag_only_added_when_binary_present() {
+    fn engine_resolution_for_auto_native_and_aria2c() {
         let temp_root = std::env::temp_dir().join(format!("clipo-aria-test-{}", uuid::Uuid::new_v4()));
         let bm = BinaryManager::new(temp_root.clone());
-        let mut req = base_request(DownloadMode::Video);
-        req.use_aria2c = true;
+        let out = PathBuf::from("Downloads/Clipo");
 
-        let args_missing = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        let mut yt_req = base_request(DownloadMode::Video);
+        yt_req.download_engine = Some(DownloadEngine::Aria2c);
+
+        // Missing aria2c binary -> fallback to native optimized flags
+        let settings = AppSettings {
+            concurrent_fragments: 12,
+            ..Default::default()
+        };
+        let args_missing = build_ytdlp_args_with_settings(&yt_req, &bm, &out, false, &settings);
         assert!(!args_missing.contains(&"--downloader".to_string()));
+        assert!(args_missing.contains(&"--concurrent-fragments".to_string()));
+        assert!(args_missing.contains(&"12".to_string()));
+        assert!(args_missing.contains(&"--retries".to_string()));
+        assert!(args_missing.contains(&"infinite".to_string()));
+        assert!(args_missing.contains(&"--fragment-retries".to_string()));
 
+        // Create fake aria2c binary
         let bin_dir = bm.bin_dir().to_path_buf();
         std::fs::create_dir_all(&bin_dir).unwrap();
         #[cfg(windows)]
@@ -1183,10 +1464,40 @@ mod tests {
         let aria_file = bin_dir.join("aria2c");
         std::fs::write(&aria_file, b"").unwrap();
 
-        let args_present = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), false);
-        assert!(args_present.contains(&"--downloader".to_string()));
-        assert!(args_present.contains(&"aria2c".to_string()));
-        assert!(args_present.contains(&"aria2c:-x 8 -s 8 -k 1M".to_string()));
+        // Explicit Aria2c -> uses aria2c with -x 16 -s 16
+        let args_aria = build_ytdlp_args_with_settings(&yt_req, &bm, &out, false, &settings);
+        assert!(args_aria.contains(&"--downloader".to_string()));
+        assert!(args_aria.contains(&"aria2c".to_string()));
+        assert!(args_aria.contains(&ARIA2C_DOWNLOADER_ARGS.to_string()));
+
+        // Auto on YouTube -> stays native even when aria2c is installed
+        let mut auto_yt = base_request(DownloadMode::Video);
+        auto_yt.download_engine = Some(DownloadEngine::Auto);
+        auto_yt.concurrent_fragments = Some(16);
+        let args_auto_yt = build_ytdlp_args_with_settings(&auto_yt, &bm, &out, false, &settings);
+        assert!(!args_auto_yt.contains(&"--downloader".to_string()));
+        assert!(args_auto_yt.contains(&"--concurrent-fragments".to_string()));
+        assert!(args_auto_yt.contains(&"16".to_string()));
+
+        // Auto on direct URL -> uses aria2c when installed
+        let mut auto_direct = base_request(DownloadMode::Video);
+        auto_direct.url = "https://cdn.example.com/archive/sample.mp4".to_string();
+        auto_direct.download_engine = Some(DownloadEngine::Auto);
+        let args_auto_direct =
+            build_ytdlp_args_with_settings(&auto_direct, &bm, &out, false, &settings);
+        assert!(args_auto_direct.contains(&"--downloader".to_string()));
+        assert!(args_auto_direct.contains(&ARIA2C_DOWNLOADER_ARGS.to_string()));
+
+        // Native on direct URL -> always native
+        let mut native_direct = base_request(DownloadMode::Video);
+        native_direct.url = "https://cdn.example.com/archive/sample.mp4".to_string();
+        native_direct.download_engine = Some(DownloadEngine::Native);
+        native_direct.concurrent_fragments = Some(4);
+        let args_native_direct =
+            build_ytdlp_args_with_settings(&native_direct, &bm, &out, false, &settings);
+        assert!(!args_native_direct.contains(&"--downloader".to_string()));
+        assert!(args_native_direct.contains(&"--concurrent-fragments".to_string()));
+        assert!(args_native_direct.contains(&"4".to_string()));
 
         let _ = std::fs::remove_dir_all(&temp_root);
     }

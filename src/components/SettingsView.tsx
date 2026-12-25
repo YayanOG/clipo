@@ -4,6 +4,7 @@ import type {
   AppSettings,
   BinaryInfo,
   BinaryInstallProgressEvent,
+  DownloadEngine,
   ThemeMode,
   UpdateDownloadProgressEvent,
   UpdateInfo,
@@ -337,21 +338,119 @@ export function SettingsView({
           />
         </div>
 
-        {/* Toggles */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/45 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={settings.useAria2c}
-              onChange={(e) => onUpdateSettings({ useAria2c: e.target.checked })}
-              className="w-4 h-4 rounded mt-0.5"
-            />
+        {/* Download Engine Selector (3-way) */}
+        <div className="space-y-2.5 pt-1">
+          <div>
+            <div className="text-sm font-semibold">
+              {t.settings.downloadEngineLabel}
+            </div>
+            <div className="text-xs text-on-surface-variant">
+              {t.settings.downloadEngineDesc}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {(
+              [
+                {
+                  id: "auto" as DownloadEngine,
+                  icon: "auto_awesome",
+                  label: t.settings.engineAuto,
+                  desc: t.settings.engineAutoDesc,
+                },
+                {
+                  id: "native" as DownloadEngine,
+                  icon: "bolt",
+                  label: t.settings.engineNative,
+                  desc: t.settings.engineNativeDesc,
+                },
+                {
+                  id: "aria2c" as DownloadEngine,
+                  icon: "rocket_launch",
+                  label: t.settings.engineAria2c,
+                  desc: t.settings.engineAria2cDesc,
+                },
+              ] as const
+            ).map((opt) => {
+              const active = settings.downloadEngine === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      downloadEngine: opt.id,
+                      useAria2c: opt.id === "aria2c",
+                    })
+                  }
+                  className={`text-left p-3.5 rounded-2xl border transition-all flex flex-col gap-1.5 ${
+                    active
+                      ? "bg-primary-container/80 text-on-primary-container border-primary/50 ring-1 ring-primary/40"
+                      : "bg-surface-container-low text-on-surface border-outline-variant/55 hover:bg-surface-container-high"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
+                    <Icon name={opt.icon} filled={active} size={18} />
+                    <span>{opt.label}</span>
+                  </div>
+                  <p className="text-[11px] opacity-80 leading-snug">
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Concurrent Fragments Slider (1-16) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
             <div>
-              <div className="text-sm font-semibold">{t.settings.useAria2cLabel}</div>
+              <div className="text-sm font-semibold">
+                {t.settings.concurrentFragmentsLabel}
+              </div>
               <div className="text-xs text-on-surface-variant">
-                {t.settings.useAria2cDesc}
+                {t.settings.concurrentFragmentsDesc}
               </div>
             </div>
+            <span className="min-w-[40px] h-8 px-2.5 rounded-full bg-primary-container text-on-primary-container font-mono font-bold text-sm inline-flex items-center justify-center">
+              {settings.concurrentFragments}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={1}
+            max={16}
+            step={1}
+            value={settings.concurrentFragments}
+            onChange={(e) =>
+              onUpdateSettings({ concurrentFragments: Number(e.target.value) })
+            }
+            className="w-full"
+          />
+        </div>
+
+        {/* Toggles */}
+        <div className="grid grid-cols-1 gap-3 pt-1">
+          <label className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/45 cursor-pointer select-none">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-sm font-semibold text-on-surface">
+                {t.settings.minimizeToTrayLabel}
+              </div>
+              <div className="text-xs text-on-surface-variant">
+                {t.settings.minimizeToTrayDesc}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="clipo-switch"
+              checked={settings.minimizeToTrayOnActiveDownloads}
+              onChange={(e) =>
+                onUpdateSettings({
+                  minimizeToTrayOnActiveDownloads: e.target.checked,
+                })
+              }
+            />
           </label>
 
           <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/45 cursor-pointer select-none">

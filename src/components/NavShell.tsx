@@ -12,6 +12,7 @@ interface NavShellProps {
   expanded: boolean;
   onToggleExpand: () => void;
   activeQueueCount: number;
+  appVersion: string;
   cookiesActive: boolean;
   onOpenCookies: () => void;
   language: AppLanguage;
@@ -49,6 +50,7 @@ export function NavShell({
   expanded,
   onToggleExpand,
   activeQueueCount,
+  appVersion,
   cookiesActive,
   onOpenCookies,
   language,
@@ -222,9 +224,9 @@ export function NavShell({
         >
           <span
             className="inline-flex items-center px-2.5 py-1 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-mono font-semibold border border-outline-variant/40"
-            title={`${t.appName} v0.1.2`}
+            title={`${t.appName} v${appVersion}`}
           >
-            v0.1.2
+            v{appVersion}
           </span>
           {expanded && (
             <button

@@ -157,7 +157,7 @@ export function DownloadConfigurator({
           (settings.cookiesFile || settings.cookiesFromBrowser)
       )
     );
-    setUseAria2c(settings.useAria2c && hasAria2c);
+    setUseAria2c(settings.downloadEngine === "aria2c" && hasAria2c);
     setCustomArgs("");
     setTemplateId(null);
     setSubmitting(false);
@@ -343,6 +343,12 @@ export function DownloadConfigurator({
       cookiesFile: useCookiesForItem ? settings.cookiesFile : null,
       cookiesFromBrowser: useCookiesForItem ? settings.cookiesFromBrowser : null,
       useAria2c,
+      downloadEngine: useAria2c
+        ? "aria2c"
+        : settings.downloadEngine === "native"
+        ? "native"
+        : "auto",
+      concurrentFragments: settings.concurrentFragments,
       customArgs: customArgs.trim() || null,
       templateId,
       playlistItems: metadata.isPlaylist ? playlistItems.trim() || null : null,
@@ -379,6 +385,8 @@ export function DownloadConfigurator({
     settings.cookiesFile,
     settings.cookiesFromBrowser,
     useAria2c,
+    settings.downloadEngine,
+    settings.concurrentFragments,
     customArgs,
     templateId,
     playlistItems,

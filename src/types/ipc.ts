@@ -87,6 +87,10 @@ export interface MediaMetadata {
 
 export type DownloadMode = "video" | "audio" | "command";
 
+export type DownloadEngine = "auto" | "native" | "aria2c";
+
+export type QueuePhase = "preparing" | "downloading" | "muxing";
+
 export type QueueStatus =
   | "queued"
   | "running"
@@ -130,6 +134,8 @@ export interface EnqueueRequest {
   cookiesFile: string | null;
   cookiesFromBrowser: string | null;
   useAria2c: boolean;
+  downloadEngine?: DownloadEngine | null;
+  concurrentFragments?: number | null;
   customArgs: string | null;
   templateId: number | null;
   playlistItems: string | null;
@@ -144,6 +150,7 @@ export interface QueueItem {
   duration: number | null;
   mode: DownloadMode;
   status: QueueStatus;
+  phase?: QueuePhase | null;
   percent: number;
   speed: string | null;
   eta: string | null;
@@ -161,6 +168,7 @@ export interface QueueItem {
 export interface QueueProgressEvent {
   id: string;
   status: QueueStatus;
+  phase?: QueuePhase | null;
   percent: number;
   speed: string | null;
   eta: string | null;
@@ -233,6 +241,9 @@ export interface AppSettings {
   embedThumbnail: boolean;
   embedChapters: boolean;
   useAria2c: boolean;
+  downloadEngine: DownloadEngine;
+  concurrentFragments: number;
+  minimizeToTrayOnActiveDownloads: boolean;
   useCookies: boolean;
   cookiesFile: string | null;
   cookiesFromBrowser: string | null;

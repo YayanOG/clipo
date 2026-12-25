@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import pkg from "../package.json";
 import type {
   AppSettings,
   BinaryInfo,
@@ -85,6 +86,9 @@ const INITIAL_SETTINGS: AppSettings = {
   embedThumbnail: true,
   embedChapters: true,
   useAria2c: false,
+  downloadEngine: "auto",
+  concurrentFragments: 8,
+  minimizeToTrayOnActiveDownloads: true,
   useCookies: false,
   cookiesFile: null,
   cookiesFromBrowser: null,
@@ -127,7 +131,7 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(1);
 
-  const [appVersion, setAppVersion] = useState("0.1.3");
+  const [appVersion, setAppVersion] = useState(pkg.version);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -263,6 +267,7 @@ export function App() {
         next[idx] = {
           ...existing,
           status: ev.status,
+          phase: ev.status === "running" ? (ev.phase ?? existing.phase) : null,
           percent: ev.percent,
           speed: ev.speed,
           eta: ev.eta,
@@ -709,7 +714,9 @@ export function App() {
         trim: null,
         cookiesFile: settings.useCookies ? settings.cookiesFile : null,
         cookiesFromBrowser: settings.useCookies ? settings.cookiesFromBrowser : null,
-        useAria2c: settings.useAria2c && hasAria2c,
+        useAria2c: settings.downloadEngine === "aria2c" && hasAria2c,
+        downloadEngine: settings.downloadEngine,
+        concurrentFragments: settings.concurrentFragments,
         customArgs: null,
         templateId: null,
         playlistItems: null,
@@ -826,6 +833,7 @@ export function App() {
         expanded={navExpanded}
         onToggleExpand={() => setNavExpanded((v) => !v)}
         activeQueueCount={activeQueueCount}
+        appVersion={appVersion}
         cookiesActive={cookiesActive}
         onOpenCookies={handleOpenCookiesSettings}
         language={settings.language}

@@ -1,6 +1,6 @@
 use crate::binaries::BinaryManager;
 use crate::db::Database;
-use crate::extractor::{build_ytdlp_args, parse_after_move_line, parse_progress_line};
+use crate::extractor::{build_ytdlp_args_with_settings, parse_after_move_line, parse_progress_line};
 use crate::models::{EnqueueRequest, HistoryItem, QueueItem, QueueProgressEvent, QueueStatus};
 use crate::process_util::{configure_tokio_command_no_window, kill_process_tree};
 use anyhow::{anyhow, Context, Result};
@@ -131,6 +131,7 @@ impl QueueEngine {
         let _ = self.progress_tx.send(QueueProgressEvent {
             id: item.id.clone(),
             status: item.status,
+            phase: item.phase.clone(),
             percent: item.percent,
             speed: item.speed.clone(),
             eta: item.eta.clone(),
@@ -173,6 +174,7 @@ impl QueueEngine {
             duration: req.duration,
             mode: req.mode,
             status: QueueStatus::Queued,
+            phase: None,
             percent: 0.0,
             speed: None,
             eta: None,
@@ -270,6 +272,7 @@ impl QueueEngine {
             .ok_or_else(|| anyhow!("Queue item '{id}' not found"))?;
 
         item.status = QueueStatus::Queued;
+        item.phase = None;
         item.percent = 0.0;
         item.downloaded_bytes = 0;
         item.total_bytes = None;
@@ -324,6 +327,61 @@ impl QueueEngine {
     pub async fn set_max_concurrent(self: &Arc<Self>, limit: usize) {
         self.max_concurrent.store(limit.max(1), Ordering::SeqCst);
         self.notify.notify_one();
+    }
+
+    /// Returns `(active_count, average_running_percent)` for tray tooltip display.
+    pub fn active_downloads_summary(&self) -> (usize, Option<f64>) {
+        let items = match self.db.list_queue() {
+            Ok(list) => list,
+            Err(_) => return (self.active_count.load(Ordering::SeqCst), None),
+        };
+        let active_total = items
+            .iter()
+            .filter(|i| matches!(i.status, QueueStatus::Running | QueueStatus::Queued))
+            .count();
+        let running: Vec<f64> = items
+            .iter()
+            .filter(|i| i.status == QueueStatus::Running)
+            .map(|i| i.percent.clamp(0.0, 100.0))
+            .collect();
+        let avg_percent = if running.is_empty() {
+            None
+        } else {
+            Some(running.iter().sum::<f64>() / running.len() as f64)
+        };
+        (active_total, avg_percent)
+    }
+
+    /// Returns `true` if at least one download process is actively running.
+    pub fn has_active_downloads(&self) -> bool {
+        if self.active_count.load(Ordering::SeqCst) > 0 {
+            return true;
+        }
+        self.db
+            .list_queue()
+            .map(|items| items.iter().any(|i| i.status == QueueStatus::Running))
+            .unwrap_or(false)
+    }
+
+    /// Gracefully terminates all active download process trees and marks running items as paused.
+    pub async fn shutdown_all_processes(&self) {
+        let entries: Vec<(String, u32)> = self
+            .active_pids
+            .lock()
+            .map(|pids| pids.iter().map(|(id, pid)| (id.clone(), *pid)).collect())
+            .unwrap_or_default();
+
+        if let Ok(mut flags) = self.cancel_flags.lock() {
+            for (id, _) in &entries {
+                flags.insert(id.clone(), QueueStatus::Paused);
+            }
+        }
+
+        for (_, pid) in entries {
+            kill_process_tree(pid).await;
+        }
+
+        let _ = self.db.mark_running_as_paused();
     }
 }
 
@@ -405,6 +463,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         Some(p) => p,
         None => {
             item.status = QueueStatus::Failed;
+            item.phase = None;
             item.error_message = Some("yt-dlp binary is not installed".to_string());
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -417,6 +476,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         Ok(r) => r,
         Err(e) => {
             item.status = QueueStatus::Failed;
+            item.phase = None;
             item.error_message = Some(format!("Invalid queued request JSON: {e}"));
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -425,14 +485,12 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         }
     };
 
-    let default_output_dir = engine
-        .db
-        .get_settings()
-        .map(|s| s.download_dir)
-        .unwrap_or_else(|_| item.output_dir.clone());
+    let settings = engine.db.get_settings().unwrap_or_default();
+    let default_output_dir = settings.download_dir.clone();
 
     if let Err(e) = tokio::fs::create_dir_all(&item.output_dir).await {
         item.status = QueueStatus::Failed;
+        item.phase = None;
         item.error_message = Some(format!(
             "Failed to create output directory '{}': {e}",
             item.output_dir
@@ -443,7 +501,13 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         return;
     }
 
-    let args = build_ytdlp_args(&req, &engine.binaries, Path::new(&default_output_dir), is_resume);
+    let args = build_ytdlp_args_with_settings(
+        &req,
+        &engine.binaries,
+        Path::new(&default_output_dir),
+        is_resume,
+        &settings,
+    );
 
     let js_info = engine
         .binaries
@@ -451,6 +515,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         .map(|(name, _)| format!(" (JS runtime: {name})"))
         .unwrap_or_default();
     let start_line = format!("[clipo] Starting yt-dlp{js_info}...");
+    item.phase = Some("preparing".to_string());
     push_log_tail(&mut item.log_tail, &start_line);
     item.updated_at = Utc::now().to_rfc3339();
     let _ = engine.db.upsert_queue_item(&item);
@@ -470,6 +535,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         Ok(c) => c,
         Err(e) => {
             item.status = QueueStatus::Failed;
+            item.phase = None;
             item.error_message = Some(format!("Failed to spawn yt-dlp: {e}"));
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -518,21 +584,32 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         }
 
         if let Some(progress) = parse_progress_line(trimmed) {
-            item.percent = progress.percent;
-            if let Some(dl) = progress.downloaded_bytes {
-                item.downloaded_bytes = dl;
+            if progress.phase.as_deref() == Some("muxing") {
+                item.phase = Some("muxing".to_string());
+                item.percent = item.percent.max(progress.percent);
+                item.speed = None;
+                item.eta = None;
+                push_log_tail(&mut item.log_tail, trimmed);
+                item.updated_at = Utc::now().to_rfc3339();
+                engine.emit(&item, Some(trimmed.to_string()));
+            } else {
+                item.phase = progress.phase.or_else(|| Some("downloading".to_string()));
+                item.percent = progress.percent;
+                if let Some(dl) = progress.downloaded_bytes {
+                    item.downloaded_bytes = dl;
+                }
+                if let Some(total) = progress.total_bytes {
+                    item.total_bytes = Some(total);
+                }
+                if progress.speed.is_some() {
+                    item.speed = progress.speed;
+                }
+                if progress.eta.is_some() {
+                    item.eta = progress.eta;
+                }
+                item.updated_at = Utc::now().to_rfc3339();
+                engine.emit(&item, None);
             }
-            if let Some(total) = progress.total_bytes {
-                item.total_bytes = Some(total);
-            }
-            if progress.speed.is_some() {
-                item.speed = progress.speed;
-            }
-            if progress.eta.is_some() {
-                item.eta = progress.eta;
-            }
-            item.updated_at = Utc::now().to_rfc3339();
-            engine.emit(&item, None);
 
             if last_persist.elapsed() >= DB_PROGRESS_THROTTLE {
                 let _ = engine.db.upsert_queue_item(&item);
@@ -568,6 +645,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 
     if let Some(target_status) = intended {
         item.status = target_status;
+        item.phase = None;
         item.speed = None;
         item.eta = None;
         item.updated_at = Utc::now().to_rfc3339();
@@ -586,6 +664,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
             let file_exists = Path::new(&file_path).exists();
 
             item.status = QueueStatus::Completed;
+            item.phase = None;
             item.percent = 100.0;
             item.speed = None;
             item.eta = None;
@@ -635,6 +714,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
                 None => code_desc,
             };
             item.status = QueueStatus::Failed;
+            item.phase = None;
             item.speed = None;
             item.eta = None;
             item.error_message = Some(err_msg);
@@ -644,6 +724,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         }
         Err(e) => {
             item.status = QueueStatus::Failed;
+            item.phase = None;
             item.speed = None;
             item.eta = None;
             item.error_message = Some(format!("Failed waiting for yt-dlp: {e}"));

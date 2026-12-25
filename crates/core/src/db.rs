@@ -209,6 +209,7 @@ impl Database {
             duration: row.get(5)?,
             mode: DownloadMode::from_str(&mode_str).unwrap_or(DownloadMode::Video),
             status: QueueStatus::from_str(&status_str).unwrap_or(QueueStatus::Queued),
+            phase: None,
             percent: row.get(8)?,
             speed: row.get(9)?,
             eta: row.get(10)?,
@@ -561,7 +562,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{AccentColor, AppLanguage, ThemeMode};
+    use crate::models::{AccentColor, AppLanguage, DownloadEngine, ThemeMode};
 
     #[test]
     fn settings_roundtrip() {
@@ -569,6 +570,9 @@ mod tests {
         let default_settings = db.get_settings().unwrap();
         assert_eq!(default_settings.max_concurrent, 3);
         assert_eq!(default_settings.language, AppLanguage::Es);
+        assert_eq!(default_settings.download_engine, DownloadEngine::Auto);
+        assert_eq!(default_settings.concurrent_fragments, 8);
+        assert!(default_settings.minimize_to_tray_on_active_downloads);
         assert!(!default_settings.check_updates_on_startup);
         assert!(!default_settings.startup_update_choice_asked);
 
@@ -578,6 +582,9 @@ mod tests {
         custom.accent_color = AccentColor::Purple;
         custom.language = AppLanguage::En;
         custom.use_aria2c = true;
+        custom.download_engine = DownloadEngine::Aria2c;
+        custom.concurrent_fragments = 12;
+        custom.minimize_to_tray_on_active_downloads = false;
         custom.cookies_from_browser = Some("firefox".to_string());
         custom.check_updates_on_startup = true;
         custom.startup_update_choice_asked = true;
@@ -589,6 +596,9 @@ mod tests {
         assert_eq!(loaded.accent_color, AccentColor::Purple);
         assert_eq!(loaded.language, AppLanguage::En);
         assert!(loaded.use_aria2c);
+        assert_eq!(loaded.download_engine, DownloadEngine::Aria2c);
+        assert_eq!(loaded.concurrent_fragments, 12);
+        assert!(!loaded.minimize_to_tray_on_active_downloads);
         assert_eq!(loaded.cookies_from_browser.as_deref(), Some("firefox"));
         assert!(loaded.check_updates_on_startup);
         assert!(loaded.startup_update_choice_asked);
@@ -616,6 +626,9 @@ mod tests {
             "clipboardAutoDetect": true
         }"#;
         let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.download_engine, DownloadEngine::Auto);
+        assert_eq!(parsed.concurrent_fragments, 8);
+        assert!(parsed.minimize_to_tray_on_active_downloads);
         assert!(!parsed.check_updates_on_startup);
         assert!(!parsed.startup_update_choice_asked);
     }
@@ -673,6 +686,7 @@ mod tests {
             duration: Some(90.0),
             mode: DownloadMode::Video,
             status: QueueStatus::Running,
+            phase: None,
             percent: 42.5,
             speed: Some("2.0MiB/s".to_string()),
             eta: Some("00:12".to_string()),

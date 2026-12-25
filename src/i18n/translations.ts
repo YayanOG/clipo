@@ -177,6 +177,7 @@ export interface Translations {
     labelCompleted: string;
     labelFailed: string;
     labelCancelled: string;
+    phaseMuxing: string;
     pause: string;
     resume: string;
     showLog: string;
@@ -245,6 +246,18 @@ export interface Translations {
     defaultAudioContainer: string;
     useAria2cLabel: string;
     useAria2cDesc: string;
+    downloadEngineLabel: string;
+    downloadEngineDesc: string;
+    engineAuto: string;
+    engineAutoDesc: string;
+    engineNative: string;
+    engineNativeDesc: string;
+    engineAria2c: string;
+    engineAria2cDesc: string;
+    concurrentFragmentsLabel: string;
+    concurrentFragmentsDesc: string;
+    minimizeToTrayLabel: string;
+    minimizeToTrayDesc: string;
     clipboardAutoDetectLabel: string;
     clipboardAutoDetectDesc: string;
     metadataSection: string;
@@ -532,6 +545,7 @@ const ES: Translations = {
     labelCompleted: "Completada",
     labelFailed: "Fallida",
     labelCancelled: "Cancelada",
+    phaseMuxing: "Uniendo video y audio (ffmpeg)...",
     pause: "Pausar",
     resume: "Reanudar",
     showLog: "Ver registro",
@@ -600,6 +614,18 @@ const ES: Translations = {
     defaultAudioContainer: "Contenedor de audio por defecto",
     useAria2cLabel: "Aceleración con aria2c",
     useAria2cDesc: "Usa conexiones paralelas cuando aria2c esté instalado.",
+    downloadEngineLabel: "Motor de descarga",
+    downloadEngineDesc: "Elige cómo se descargan los flujos y archivos. Automático usa fragmentos nativos en YouTube/streams y aria2c en enlaces directos.",
+    engineAuto: "Automático (recomendado)",
+    engineAutoDesc: "Usa fragmentos nativos concurrentes para YouTube/streams y aria2c para enlaces directos.",
+    engineNative: "yt-dlp nativo",
+    engineNativeDesc: "Descarga siempre con el motor integrado de yt-dlp y fragmentos concurrentes.",
+    engineAria2c: "aria2c",
+    engineAria2cDesc: "Fuerza descargas paralelas con aria2c cuando esté instalado.",
+    concurrentFragmentsLabel: "Fragmentos concurrentes",
+    concurrentFragmentsDesc: "Número de fragmentos simultáneos por descarga (1–16) para streams HLS/DASH y YouTube.",
+    minimizeToTrayLabel: "Minimizar a la bandeja del sistema al cerrar con descargas activas",
+    minimizeToTrayDesc: "Mantiene Clipo ejecutándose en segundo plano para no interrumpir descargas en curso.",
     clipboardAutoDetectLabel: "Detectar enlaces del portapapeles",
     clipboardAutoDetectDesc: "Muestra un aviso discreto al volver a Clipo con una URL copiada.",
     metadataSection: "Metadatos y SponsorBlock",
@@ -887,6 +913,7 @@ const EN: Translations = {
     labelCompleted: "Completed",
     labelFailed: "Failed",
     labelCancelled: "Cancelled",
+    phaseMuxing: "Merging video & audio (ffmpeg)...",
     pause: "Pause",
     resume: "Resume",
     showLog: "Show log",
@@ -955,6 +982,18 @@ const EN: Translations = {
     defaultAudioContainer: "Default audio container",
     useAria2cLabel: "aria2c acceleration",
     useAria2cDesc: "Uses parallel connections when aria2c is installed.",
+    downloadEngineLabel: "Download engine",
+    downloadEngineDesc: "Choose how streams and files are fetched. Auto uses native concurrent fragments for YouTube/streams and aria2c for direct links.",
+    engineAuto: "Auto (recommended)",
+    engineAutoDesc: "Uses native concurrent fragments for YouTube/streams and aria2c for direct links.",
+    engineNative: "yt-dlp native",
+    engineNativeDesc: "Always downloads using yt-dlp's built-in engine with concurrent fragments.",
+    engineAria2c: "aria2c",
+    engineAria2cDesc: "Forces parallel downloading with aria2c when installed.",
+    concurrentFragmentsLabel: "Concurrent fragments",
+    concurrentFragmentsDesc: "Parallel fragments per download (1–16) for HLS/DASH and YouTube streams.",
+    minimizeToTrayLabel: "Minimize to system tray when closing with active downloads",
+    minimizeToTrayDesc: "Keeps Clipo running in the background so ongoing downloads are not interrupted.",
     clipboardAutoDetectLabel: "Auto-detect clipboard links",
     clipboardAutoDetectDesc: "Shows a subtle prompt when returning to Clipo with a copied URL.",
     metadataSection: "Metadata & SponsorBlock",

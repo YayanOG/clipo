@@ -184,7 +184,15 @@ export function QueueView({
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {filtered.map((item) => {
-            const badge = getStatusBadge(item.status, t);
+            const isMuxing =
+              item.status === "running" && item.phase === "muxing";
+            const badge = isMuxing
+              ? {
+                  label: t.queue.phaseMuxing,
+                  className: "bg-tertiary-container text-on-tertiary-container",
+                  icon: "merge",
+                }
+              : getStatusBadge(item.status, t);
             const pct = Math.min(100, Math.max(0, item.percent || 0));
             const logOpen = Boolean(expandedLogs[item.id]);
             const modeIcon =
@@ -239,7 +247,9 @@ export function QueueView({
 
                     {/* Progress Stats */}
                     <div className="pt-1 space-y-1.5">
-                      {item.status === "running" && pct < 0.5 ? (
+                      {isMuxing ? (
+                        <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
+                      ) : item.status === "running" && pct <= 0 ? (
                         <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
                       ) : (
                         <div className="w-full h-2 rounded-full bg-surface-container-highest overflow-hidden">
@@ -259,15 +269,23 @@ export function QueueView({
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono text-on-surface-variant">
                         <span className="font-bold text-on-surface">
-                          {item.status === "completed" ? "100.0%" : `${pct.toFixed(1)}%`}
+                          {isMuxing
+                            ? t.queue.phaseMuxing
+                            : item.status === "completed"
+                            ? "100.0%"
+                            : `${pct.toFixed(1)}%`}
                         </span>
                         <span className="flex flex-wrap items-center gap-2">
                           <span>
                             {formatBytes(item.downloadedBytes)}
                             {item.totalBytes ? ` / ${formatBytes(item.totalBytes)}` : ""}
                           </span>
-                          {item.speed && <span>• {item.speed}</span>}
-                          {item.eta && <span>• {t.queue.eta} {item.eta}</span>}
+                          {item.speed && !isMuxing && <span>• {item.speed}</span>}
+                          {item.eta && !isMuxing && (
+                            <span>
+                              • {t.queue.eta} {item.eta}
+                            </span>
+                          )}
                         </span>
                       </div>
                       {item.status === "running" && item.logTail.length > 0 && !logOpen && (

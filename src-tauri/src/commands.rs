@@ -69,10 +69,11 @@ pub async fn preview_command(
 ) -> Result<String, String> {
     let settings = state.db.get_settings().map_err(|e| e.to_string())?;
     let default_output_dir = Path::new(&settings.download_dir);
-    Ok(clipo_core::extractor::preview_command(
+    Ok(clipo_core::extractor::preview_command_with_settings(
         &request,
         &state.binaries,
         default_output_dir,
+        &settings,
     ))
 }
 
@@ -296,6 +297,9 @@ pub async fn download_and_install_update(
         },
     );
 
+    state
+        .is_quitting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let app_to_exit = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
