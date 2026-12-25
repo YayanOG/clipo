@@ -1,0 +1,1038 @@
+use crate::binaries::BinaryManager;
+use crate::models::{
+    DownloadMode, EnqueueRequest, MediaChapter, MediaFormat, MediaMetadata, ParsedProgress,
+    PlaylistEntryMetadata, SubtitleTrack,
+};
+use crate::process_util::configure_tokio_command_no_window;
+use anyhow::{anyhow, Context, Result};
+use regex::Regex;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
+
+pub const PROGRESS_TEMPLATE: &str = "download:CLIPO_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s";
+pub const AFTER_MOVE_TEMPLATE: &str = "after_move:CLIPO_FILE|%(filepath)s";
+const DEFAULT_FILENAME_TEMPLATE: &str = "%(title)s [%(id)s].%(ext)s";
+
+pub struct Extractor {
+    binaries: Arc<BinaryManager>,
+}
+
+impl Extractor {
+    pub fn new(binaries: Arc<BinaryManager>) -> Self {
+        Self { binaries }
+    }
+
+    pub async fn extract_metadata(
+        &self,
+        url: &str,
+        cookies_file: Option<&str>,
+        cookies_from_browser: Option<&str>,
+    ) -> Result<MediaMetadata> {
+        let ytdlp = self
+            .binaries
+            .resolve_binary("yt-dlp")
+            .ok_or_else(|| anyhow!("yt-dlp binary is not installed"))?;
+
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("URL cannot be empty"));
+        }
+
+        let mut args = vec![
+            "--dump-single-json".to_string(),
+            "--no-warnings".to_string(),
+            "--encoding".to_string(),
+            "utf-8".to_string(),
+        ];
+
+        if looks_like_playlist(trimmed) {
+            args.push("--flat-playlist".to_string());
+        } else {
+            args.push("--no-playlist".to_string());
+        }
+
+        if let Some(cf) = non_empty(cookies_file) {
+            args.push("--cookies".to_string());
+            args.push(cf.to_string());
+        } else if let Some(browser) = non_empty(cookies_from_browser) {
+            args.push("--cookies-from-browser".to_string());
+            args.push(browser.to_string());
+        }
+
+        args.push("--".to_string());
+        args.push(trimmed.to_string());
+
+        let mut cmd = tokio::process::Command::new(ytdlp);
+        cmd.args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_tokio_command_no_window(&mut cmd);
+
+        let output = cmd
+            .output()
+            .await
+            .context("Failed to execute yt-dlp for metadata extraction")?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let msg = stderr
+                .lines()
+                .map(str::trim)
+                .rfind(|l| !l.is_empty())
+                .unwrap_or("yt-dlp exited with an error");
+            return Err(anyhow!("{msg}"));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: Value =
+            serde_json::from_str(stdout.trim()).context("Failed to parse yt-dlp JSON output")?;
+
+        Ok(parse_metadata_json(&value, trimmed))
+    }
+
+    pub async fn search(
+        &self,
+        query: &str,
+        provider: Option<&str>,
+        limit: u32,
+    ) -> Result<MediaMetadata> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("Search query cannot be empty"));
+        }
+
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return self.extract_metadata(trimmed, None, None).await;
+        }
+
+        let ytdlp = self
+            .binaries
+            .resolve_binary("yt-dlp")
+            .ok_or_else(|| anyhow!("yt-dlp binary is not installed"))?;
+
+        let count = limit.max(1);
+        let search_expr = match provider.map(|p| p.trim().to_ascii_lowercase()).as_deref() {
+            Some("ytmusic") => format!("ytsearch{count}:{trimmed} music"),
+            Some("soundcloud") => format!("scsearch{count}:{trimmed}"),
+            _ => format!("ytsearch{count}:{trimmed}"),
+        };
+
+        let mut cmd = tokio::process::Command::new(ytdlp);
+        cmd.args([
+            "--dump-single-json",
+            "--flat-playlist",
+            "--no-warnings",
+            "--encoding",
+            "utf-8",
+            "--",
+            &search_expr,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        configure_tokio_command_no_window(&mut cmd);
+
+        let output = cmd
+            .output()
+            .await
+            .context("Failed to execute yt-dlp search")?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let msg = stderr
+                .lines()
+                .map(str::trim)
+                .rfind(|l| !l.is_empty())
+                .unwrap_or("yt-dlp search failed");
+            return Err(anyhow!("{msg}"));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: Value =
+            serde_json::from_str(stdout.trim()).context("Failed to parse yt-dlp search JSON")?;
+
+        Ok(parse_metadata_json(&value, &search_expr))
+    }
+}
+
+fn non_empty(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn looks_like_playlist(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.contains("list=") && !lower.contains("v="))
+        || lower.contains("/playlist")
+        || lower.contains("/channel/")
+        || lower.contains("/@")
+        || lower.contains("/sets/")
+}
+
+fn pick_best_thumbnail(value: &Value) -> Option<String> {
+    if let Some(thumbs) = value.get("thumbnails").and_then(|v| v.as_array()) {
+        let best = thumbs
+            .iter()
+            .filter_map(|t| {
+                let url = t.get("url")?.as_str()?.trim();
+                if url.is_empty() {
+                    return None;
+                }
+                let is_https = url.starts_with("https://");
+                let pref = t.get("preference").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let w = t.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let h = t.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let area = w * h;
+                Some((is_https, pref, area, url.to_string()))
+            })
+            .max_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+            });
+
+        if let Some((_, _, _, url)) = best {
+            return Some(url);
+        }
+    }
+
+    value
+        .get("thumbnail")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn format_duration_seconds(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
+    let str_field = |k: &str| {
+        value
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let id = str_field("id").unwrap_or_default();
+    let webpage_url = str_field("webpage_url");
+    let url = webpage_url
+        .clone()
+        .or_else(|| str_field("original_url"))
+        .or_else(|| str_field("url"))
+        .unwrap_or_else(|| fallback_url.to_string());
+    let title = str_field("title").unwrap_or_else(|| "Untitled".to_string());
+    let duration = value.get("duration").and_then(|v| v.as_f64());
+    let duration_string = str_field("duration_string")
+        .or_else(|| duration.map(format_duration_seconds));
+
+    let raw_entries = value.get("entries").and_then(|v| v.as_array());
+    let is_playlist = value.get("_type").and_then(|v| v.as_str()) == Some("playlist")
+        || raw_entries.is_some_and(|e| !e.is_empty());
+
+    let entries: Vec<PlaylistEntryMetadata> = raw_entries
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(idx, e)| {
+                    if e.is_null() {
+                        return None;
+                    }
+                    let e_id = e
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let e_url = e
+                        .get("webpage_url")
+                        .or_else(|| e.get("url"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| {
+                            if s.starts_with("http://") || s.starts_with("https://") {
+                                s.to_string()
+                            } else if !e_id.is_empty() {
+                                format!("https://www.youtube.com/watch?v={e_id}")
+                            } else {
+                                s.to_string()
+                            }
+                        })
+                        .unwrap_or_default();
+                    let e_title = e
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Untitled")
+                        .to_string();
+
+                    Some(PlaylistEntryMetadata {
+                        index: idx + 1,
+                        id: e_id,
+                        title: e_title,
+                        url: e_url,
+                        duration: e.get("duration").and_then(|v| v.as_f64()),
+                        thumbnail: pick_best_thumbnail(e),
+                        uploader: e
+                            .get("uploader")
+                            .or_else(|| e.get("channel"))
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let playlist_count = value
+        .get("playlist_count")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or(if is_playlist {
+            Some(entries.len())
+        } else {
+            None
+        });
+
+    let playlist_title = if is_playlist {
+        Some(title.clone())
+    } else {
+        str_field("playlist_title")
+    };
+
+    let formats: Vec<MediaFormat> = value
+        .get("formats")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|f| {
+                    let format_id = f.get("format_id")?.as_str()?.to_string();
+                    let ext = f
+                        .get("ext")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let vcodec = f
+                        .get("vcodec")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    let acodec = f
+                        .get("acodec")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    let has_video = vcodec
+                        .as_deref()
+                        .is_some_and(|c| !c.is_empty() && c != "none");
+                    let has_audio = acodec
+                        .as_deref()
+                        .is_some_and(|c| !c.is_empty() && c != "none");
+
+                    Some(MediaFormat {
+                        format_id,
+                        ext,
+                        resolution: f
+                            .get("resolution")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string),
+                        width: f.get("width").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        height: f.get("height").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        fps: f.get("fps").and_then(|v| v.as_f64()),
+                        vcodec,
+                        acodec,
+                        filesize: f.get("filesize").and_then(|v| v.as_u64()),
+                        filesize_approx: f.get("filesize_approx").and_then(|v| v.as_u64()),
+                        tbr: f.get("tbr").and_then(|v| v.as_f64()),
+                        vbr: f.get("vbr").and_then(|v| v.as_f64()),
+                        abr: f.get("abr").and_then(|v| v.as_f64()),
+                        format_note: f
+                            .get("format_note")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string),
+                        has_video,
+                        has_audio,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let chapters: Vec<MediaChapter> = value
+        .get("chapters")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let start_time = c.get("start_time")?.as_f64()?;
+                    let end_time = c.get("end_time")?.as_f64()?;
+                    let title = c
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Chapter")
+                        .to_string();
+                    Some(MediaChapter {
+                        title,
+                        start_time,
+                        end_time,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut subtitles = Vec::new();
+    for (field, is_auto) in [("subtitles", false), ("automatic_captions", true)] {
+        if let Some(map) = value.get(field).and_then(|v| v.as_object()) {
+            let mut sorted: BTreeMap<&String, &Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k, v);
+            }
+            for (lang, tracks) in sorted {
+                let mut exts = Vec::new();
+                let mut name = lang.clone();
+                if let Some(arr) = tracks.as_array() {
+                    for t in arr {
+                        if let Some(n) = t.get("name").and_then(|v| v.as_str()) {
+                            if !n.trim().is_empty() {
+                                name = n.to_string();
+                            }
+                        }
+                        if let Some(ext) = t.get("ext").and_then(|v| v.as_str()) {
+                            let ext_s = ext.to_string();
+                            if !exts.contains(&ext_s) {
+                                exts.push(ext_s);
+                            }
+                        }
+                    }
+                }
+                subtitles.push(SubtitleTrack {
+                    lang: lang.clone(),
+                    name,
+                    is_auto,
+                    exts,
+                });
+            }
+        }
+    }
+
+    MediaMetadata {
+        id,
+        url,
+        title,
+        uploader: str_field("uploader"),
+        channel: str_field("channel"),
+        duration,
+        duration_string,
+        thumbnail: pick_best_thumbnail(value),
+        webpage_url,
+        extractor: str_field("extractor"),
+        view_count: value.get("view_count").and_then(|v| v.as_u64()),
+        upload_date: str_field("upload_date"),
+        description: str_field("description"),
+        is_playlist,
+        playlist_title,
+        playlist_count,
+        entries,
+        formats,
+        chapters,
+        subtitles,
+    }
+}
+
+/// Tokenize a raw CLI argument string respecting single quotes, double quotes, and escapes.
+/// Preserves literal Windows backslashes like `C:\Users\name\file.txt`.
+pub fn tokenize_args(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+        } else if in_double {
+            match c {
+                '"' => in_double = false,
+                '\\' => {
+                    if let Some(&next) = chars.peek() {
+                        if next == '"' || next == '\\' {
+                            current.push(next);
+                            chars.next();
+                        } else {
+                            current.push('\\');
+                        }
+                    } else {
+                        current.push('\\');
+                    }
+                }
+                _ => current.push(c),
+            }
+        } else {
+            match c {
+                '\'' => {
+                    in_single = true;
+                    in_token = true;
+                }
+                '"' => {
+                    in_double = true;
+                    in_token = true;
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(&next) = chars.peek() {
+                        if next.is_whitespace() || next == '"' || next == '\'' || next == '\\' {
+                            current.push(next);
+                            chars.next();
+                        } else {
+                            current.push('\\');
+                        }
+                    } else {
+                        current.push('\\');
+                    }
+                }
+                ch if ch.is_whitespace() => {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                ch => {
+                    in_token = true;
+                    current.push(ch);
+                }
+            }
+        }
+    }
+
+    if in_token {
+        tokens.push(current);
+    }
+
+    tokens
+}
+
+pub fn build_ytdlp_args(
+    req: &EnqueueRequest,
+    binaries: &BinaryManager,
+    default_output_dir: &Path,
+    is_resume: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--newline".to_string(),
+        "--encoding".to_string(),
+        "utf-8".to_string(),
+        "--no-warnings".to_string(),
+        "--progress".to_string(),
+        "--progress-template".to_string(),
+        PROGRESS_TEMPLATE.to_string(),
+        "--print".to_string(),
+        AFTER_MOVE_TEMPLATE.to_string(),
+    ];
+
+    if is_resume {
+        args.push("--continue".to_string());
+    }
+
+    if let Some(ffmpeg_path) = binaries.resolve_binary("ffmpeg") {
+        if let Some(parent) = ffmpeg_path.parent() {
+            args.push("--ffmpeg-location".to_string());
+            args.push(parent.to_string_lossy().to_string());
+        }
+    }
+
+    let output_dir = non_empty(req.output_dir.as_deref())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| default_output_dir.to_string_lossy().to_string());
+    args.push("-P".to_string());
+    args.push(output_dir);
+
+    let template = non_empty(req.filename_template.as_deref())
+        .unwrap_or(DEFAULT_FILENAME_TEMPLATE);
+    args.push("-o".to_string());
+    args.push(template.to_string());
+
+    let mut url_already_present = false;
+
+    match req.mode {
+        DownloadMode::Video => {
+            let selector = non_empty(req.format_selector.as_deref())
+                .unwrap_or("bestvideo+bestaudio/best");
+            args.push("-f".to_string());
+            args.push(selector.to_string());
+
+            let container = non_empty(req.container.as_deref()).unwrap_or("mp4");
+            args.push("--merge-output-format".to_string());
+            args.push(container.to_string());
+        }
+        DownloadMode::Audio => {
+            args.push("-x".to_string());
+
+            let container = non_empty(req.container.as_deref()).unwrap_or("mp3");
+            args.push("--audio-format".to_string());
+            args.push(container.to_string());
+
+            let quality = non_empty(req.audio_bitrate.as_deref()).unwrap_or("0");
+            args.push("--audio-quality".to_string());
+            args.push(quality.to_string());
+        }
+        DownloadMode::Command => {
+            if let Some(raw) = non_empty(req.custom_args.as_deref()) {
+                let extra = tokenize_args(raw);
+                let url_trimmed = req.url.trim();
+                if !url_trimmed.is_empty() && extra.iter().any(|t| t == url_trimmed) {
+                    url_already_present = true;
+                }
+                args.extend(extra);
+            }
+        }
+    }
+
+    if req.mode != DownloadMode::Command {
+        if req.embed_metadata {
+            args.push("--embed-metadata".to_string());
+        }
+        if req.embed_thumbnail {
+            args.push("--embed-thumbnail".to_string());
+        }
+        if req.embed_chapters {
+            args.push("--embed-chapters".to_string());
+        }
+
+        if req.write_subs {
+            args.push("--write-subs".to_string());
+            args.push("--write-auto-subs".to_string());
+            if let Some(langs) = non_empty(req.sub_langs.as_deref()) {
+                args.push("--sub-langs".to_string());
+                args.push(langs.to_string());
+            }
+        }
+        if req.embed_subs {
+            args.push("--embed-subs".to_string());
+            if !req.write_subs {
+                if let Some(langs) = non_empty(req.sub_langs.as_deref()) {
+                    args.push("--sub-langs".to_string());
+                    args.push(langs.to_string());
+                }
+            }
+        }
+
+        if let Some(sb) = non_empty(req.sponsorblock_remove.as_deref()) {
+            args.push("--sponsorblock-remove".to_string());
+            args.push(sb.to_string());
+        }
+
+        if let Some(trim) = &req.trim {
+            let start = non_empty(trim.start.as_deref());
+            let end = non_empty(trim.end.as_deref());
+            if start.is_some() || end.is_some() {
+                let section = format!("*{}-{}", start.unwrap_or("0"), end.unwrap_or("inf"));
+                args.push("--download-sections".to_string());
+                args.push(section);
+                if trim.force_keyframes {
+                    args.push("--force-keyframes-at-cuts".to_string());
+                }
+            }
+        }
+
+        if let Some(items) = non_empty(req.playlist_items.as_deref()) {
+            args.push("--playlist-items".to_string());
+            args.push(items.to_string());
+        }
+
+        if let Some(raw) = non_empty(req.custom_args.as_deref()) {
+            args.extend(tokenize_args(raw));
+        }
+    }
+
+    if let Some(cf) = non_empty(req.cookies_file.as_deref()) {
+        if !args.iter().any(|a| a == "--cookies") {
+            args.push("--cookies".to_string());
+            args.push(cf.to_string());
+        }
+    } else if let Some(browser) = non_empty(req.cookies_from_browser.as_deref()) {
+        if !args.iter().any(|a| a == "--cookies-from-browser") {
+            args.push("--cookies-from-browser".to_string());
+            args.push(browser.to_string());
+        }
+    }
+
+    if req.use_aria2c
+        && binaries.resolve_binary("aria2c").is_some()
+        && !args.iter().any(|a| a == "--downloader")
+    {
+        args.push("--downloader".to_string());
+        args.push("aria2c".to_string());
+        args.push("--downloader-args".to_string());
+        args.push("aria2c:-x 8 -s 8 -k 1M".to_string());
+    }
+
+    if !url_already_present {
+        args.push("--".to_string());
+        args.push(req.url.clone());
+    }
+
+    args
+}
+
+fn quote_preview_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+    if arg.chars().any(|c| c.is_whitespace() || c == '"') {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
+}
+
+pub fn preview_command(
+    req: &EnqueueRequest,
+    binaries: &BinaryManager,
+    default_output_dir: &Path,
+) -> String {
+    let args = build_ytdlp_args(req, binaries, default_output_dir, false);
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push("yt-dlp".to_string());
+    for arg in args {
+        parts.push(quote_preview_arg(&arg));
+    }
+    parts.join(" ")
+}
+
+fn clean_progress_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "na" | "n/a" | "none" | "unknown" => None,
+        _ => Some(trimmed.to_string()),
+    }
+}
+
+fn parse_bytes_field(raw: &str) -> Option<u64> {
+    let cleaned = clean_progress_field(raw)?;
+    if let Ok(v) = cleaned.parse::<u64>() {
+        return Some(v);
+    }
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v.round() as u64)
+}
+
+fn parse_human_size(raw: &str) -> Option<u64> {
+    static SIZE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SIZE_RE.get_or_init(|| {
+        Regex::new(r"(?i)^([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)$").expect("valid size regex")
+    });
+    let caps = re.captures(raw.trim())?;
+    let val: f64 = caps.get(1)?.as_str().parse().ok()?;
+    let unit = caps.get(2)?.as_str().to_ascii_lowercase();
+    let mult: f64 = match unit.as_str() {
+        "b" => 1.0,
+        "kib" => 1024.0,
+        "mib" => 1024.0 * 1024.0,
+        "gib" => 1024.0 * 1024.0 * 1024.0,
+        "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "kb" => 1000.0,
+        "mb" => 1000.0 * 1000.0,
+        "gb" => 1000.0 * 1000.0 * 1000.0,
+        "tb" => 1000.0 * 1000.0 * 1000.0 * 1000.0,
+        _ => return None,
+    };
+    Some((val * mult).round() as u64)
+}
+
+pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
+    let trimmed = line.trim();
+
+    if let Some(rest) = trimmed.strip_prefix("CLIPO_PROG|") {
+        let parts: Vec<&str> = rest.split('|').collect();
+        if parts.len() < 6 {
+            return None;
+        }
+        let pct_str = clean_progress_field(parts[0])?;
+        let pct_num = pct_str
+            .trim_end_matches('%')
+            .trim()
+            .parse::<f64>()
+            .ok()?
+            .clamp(0.0, 100.0);
+
+        let downloaded_bytes = parse_bytes_field(parts[1]);
+        let total_bytes = parse_bytes_field(parts[2]).or_else(|| parse_bytes_field(parts[3]));
+        let speed = clean_progress_field(parts[4]);
+        let eta = clean_progress_field(parts[5]);
+
+        return Some(ParsedProgress {
+            percent: pct_num,
+            downloaded_bytes,
+            total_bytes,
+            speed,
+            eta,
+        });
+    }
+
+    static FALLBACK_RE: OnceLock<Regex> = OnceLock::new();
+    let re = FALLBACK_RE.get_or_init(|| {
+        Regex::new(
+            r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([0-9.]+[A-Za-z]+)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?",
+        )
+        .expect("valid fallback progress regex")
+    });
+
+    if let Some(caps) = re.captures(trimmed) {
+        let percent = caps
+            .get(1)?
+            .as_str()
+            .parse::<f64>()
+            .ok()?
+            .clamp(0.0, 100.0);
+        let total_bytes = caps.get(2).and_then(|m| parse_human_size(m.as_str()));
+        let downloaded_bytes = total_bytes.map(|t| ((t as f64) * (percent / 100.0)).round() as u64);
+        let speed = caps.get(3).and_then(|m| clean_progress_field(m.as_str()));
+        let eta = caps.get(4).and_then(|m| clean_progress_field(m.as_str()));
+
+        return Some(ParsedProgress {
+            percent,
+            downloaded_bytes,
+            total_bytes,
+            speed,
+            eta,
+        });
+    }
+
+    None
+}
+
+pub fn parse_after_move_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let path = trimmed.strip_prefix("CLIPO_FILE|")?.trim();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::TrimRange;
+    use std::path::PathBuf;
+
+    fn base_request(mode: DownloadMode) -> EnqueueRequest {
+        EnqueueRequest {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            title: Some("Sample Video".to_string()),
+            author: Some("Sample Author".to_string()),
+            thumbnail: None,
+            duration: Some(120.0),
+            mode,
+            format_selector: None,
+            container: None,
+            audio_bitrate: None,
+            output_dir: None,
+            filename_template: None,
+            embed_metadata: false,
+            embed_thumbnail: false,
+            embed_chapters: false,
+            write_subs: false,
+            sub_langs: None,
+            embed_subs: false,
+            sponsorblock_remove: None,
+            trim: None,
+            cookies_file: None,
+            cookies_from_browser: None,
+            use_aria2c: false,
+            custom_args: None,
+            template_id: None,
+            playlist_items: None,
+        }
+    }
+
+    #[test]
+    fn parses_structured_progress_line() {
+        let line = "CLIPO_PROG| 67.4%|36524032|54190080|NA| 4.12MiB/s|00:04";
+        let p = parse_progress_line(line).expect("should parse CLIPO_PROG");
+        assert!((p.percent - 67.4).abs() < 0.01);
+        assert_eq!(p.downloaded_bytes, Some(36524032));
+        assert_eq!(p.total_bytes, Some(54190080));
+        assert_eq!(p.speed.as_deref(), Some("4.12MiB/s"));
+        assert_eq!(p.eta.as_deref(), Some("00:04"));
+    }
+
+    #[test]
+    fn parses_structured_progress_with_na_and_estimate() {
+        let line = "CLIPO_PROG| 12.5%|1024|NA|8192|Unknown|N/A";
+        let p = parse_progress_line(line).expect("should parse estimate fallback");
+        assert!((p.percent - 12.5).abs() < 0.01);
+        assert_eq!(p.downloaded_bytes, Some(1024));
+        assert_eq!(p.total_bytes, Some(8192));
+        assert_eq!(p.speed, None);
+        assert_eq!(p.eta, None);
+    }
+
+    #[test]
+    fn parses_fallback_download_progress_line() {
+        let line = "[download]  67.4% of ~54.20MiB at  4.12MiB/s ETA 00:04";
+        let p = parse_progress_line(line).expect("should parse fallback line");
+        assert!((p.percent - 67.4).abs() < 0.01);
+        assert!(p.total_bytes.is_some());
+        assert!(p.downloaded_bytes.is_some());
+        assert_eq!(p.speed.as_deref(), Some("4.12MiB/s"));
+        assert_eq!(p.eta.as_deref(), Some("00:04"));
+    }
+
+    #[test]
+    fn parses_after_move_line() {
+        assert_eq!(
+            parse_after_move_line("CLIPO_FILE|C:\\Downloads\\Clipo\\video.mp4"),
+            Some("C:\\Downloads\\Clipo\\video.mp4".to_string())
+        );
+        assert_eq!(parse_after_move_line("CLIPO_FILE|   "), None);
+        assert_eq!(parse_after_move_line("other output"), None);
+    }
+
+    #[test]
+    fn tokenizes_args_with_quotes_and_windows_paths() {
+        let raw = r#"-f "bv*[height<=1080]+ba/b" --cookies C:\Users\Test\cookies.txt --sub-langs 'en.*,es.*' --add-header "X-Test: \"ok\"""#;
+        let tokens = tokenize_args(raw);
+        assert_eq!(
+            tokens,
+            vec![
+                "-f",
+                "bv*[height<=1080]+ba/b",
+                "--cookies",
+                r"C:\Users\Test\cookies.txt",
+                "--sub-langs",
+                "en.*,es.*",
+                "--add-header",
+                r#"X-Test: "ok""#,
+            ]
+        );
+    }
+
+    #[test]
+    fn builds_video_args_with_options_and_resume() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-nonexistent-bin"));
+        let mut req = base_request(DownloadMode::Video);
+        req.format_selector = Some("bestvideo[height<=1080]+bestaudio".to_string());
+        req.container = Some("mkv".to_string());
+        req.embed_metadata = true;
+        req.embed_thumbnail = true;
+        req.embed_chapters = true;
+        req.write_subs = true;
+        req.sub_langs = Some("en,es".to_string());
+        req.embed_subs = true;
+        req.sponsorblock_remove = Some("sponsor,intro".to_string());
+        req.trim = Some(TrimRange {
+            start: Some("00:00:15".to_string()),
+            end: None,
+            force_keyframes: true,
+        });
+        req.cookies_from_browser = Some("chrome".to_string());
+        req.playlist_items = Some("1,3".to_string());
+
+        let args = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), true);
+        assert!(args.contains(&"--continue".to_string()));
+        assert!(args.contains(&"-f".to_string()));
+        assert!(args.contains(&"bestvideo[height<=1080]+bestaudio".to_string()));
+        assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"mkv".to_string()));
+        assert!(args.contains(&"--embed-metadata".to_string()));
+        assert!(args.contains(&"--embed-thumbnail".to_string()));
+        assert!(args.contains(&"--embed-chapters".to_string()));
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"en,es".to_string()));
+        assert!(args.contains(&"--sponsorblock-remove".to_string()));
+        assert!(args.contains(&"*00:00:15-inf".to_string()));
+        assert!(args.contains(&"--force-keyframes-at-cuts".to_string()));
+        assert!(args.contains(&"--cookies-from-browser".to_string()));
+        assert!(args.contains(&"chrome".to_string()));
+        assert!(args.contains(&"--playlist-items".to_string()));
+        assert_eq!(args.last().map(String::as_str), Some(req.url.as_str()));
+    }
+
+    #[test]
+    fn builds_audio_args_and_command_args() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-nonexistent-bin"));
+        let mut audio_req = base_request(DownloadMode::Audio);
+        audio_req.container = Some("flac".to_string());
+        audio_req.audio_bitrate = Some("320K".to_string());
+        let audio_args =
+            build_ytdlp_args(&audio_req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        assert!(audio_args.contains(&"-x".to_string()));
+        assert!(audio_args.contains(&"flac".to_string()));
+        assert!(audio_args.contains(&"320K".to_string()));
+
+        let mut cmd_req = base_request(DownloadMode::Command);
+        cmd_req.custom_args = Some("-F --list-formats".to_string());
+        let cmd_args = build_ytdlp_args(&cmd_req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        assert!(cmd_args.contains(&"-F".to_string()));
+        assert!(cmd_args.contains(&"--list-formats".to_string()));
+        assert!(cmd_args.contains(&"--".to_string()));
+        assert_eq!(cmd_args.last().map(String::as_str), Some(cmd_req.url.as_str()));
+
+        // When URL is already embedded in custom_args, it must not be duplicated
+        cmd_req.custom_args = Some(format!("-F {}", cmd_req.url));
+        let embedded_args =
+            build_ytdlp_args(&cmd_req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        let url_count = embedded_args.iter().filter(|a| *a == &cmd_req.url).count();
+        assert_eq!(url_count, 1);
+    }
+
+    #[test]
+    fn aria2c_flag_only_added_when_binary_present() {
+        let temp_root = std::env::temp_dir().join(format!("clipo-aria-test-{}", uuid::Uuid::new_v4()));
+        let bm = BinaryManager::new(temp_root.clone());
+        let mut req = base_request(DownloadMode::Video);
+        req.use_aria2c = true;
+
+        let args_missing = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        assert!(!args_missing.contains(&"--downloader".to_string()));
+
+        let bin_dir = bm.bin_dir().to_path_buf();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        #[cfg(windows)]
+        let aria_file = bin_dir.join("aria2c.exe");
+        #[cfg(not(windows))]
+        let aria_file = bin_dir.join("aria2c");
+        std::fs::write(&aria_file, b"").unwrap();
+
+        let args_present = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        assert!(args_present.contains(&"--downloader".to_string()));
+        assert!(args_present.contains(&"aria2c".to_string()));
+        assert!(args_present.contains(&"aria2c:-x 8 -s 8 -k 1M".to_string()));
+
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn preview_command_quotes_spaces() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-nonexistent-bin"));
+        let mut req = base_request(DownloadMode::Video);
+        req.output_dir = Some("C:\\My Downloads\\Clipo".to_string());
+        let preview = preview_command(&req, &bm, &PathBuf::from("Downloads/Clipo"));
+        assert!(preview.starts_with("yt-dlp "));
+        assert!(preview.contains("\"C:\\My Downloads\\Clipo\""));
+    }
+}

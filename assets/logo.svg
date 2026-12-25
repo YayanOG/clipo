@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Clipo logo">
+  <defs>
+    <linearGradient id="clipoBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B3B96" />
+      <stop offset="55%" stop-color="#0D2568" />
+      <stop offset="100%" stop-color="#1E1448" />
+    </linearGradient>
+    <linearGradient id="ribbonLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5AA5FF" />
+      <stop offset="60%" stop-color="#7B6BFF" />
+      <stop offset="100%" stop-color="#9A7BFF" />
+    </linearGradient>
+    <linearGradient id="ribbonRight" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="arrowGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#6FE3FF" />
+      <stop offset="48%" stop-color="#59AFFF" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+    <linearGradient id="playGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#C8DAFF" />
+      <stop offset="100%" stop-color="#9AB6FF" />
+    </linearGradient>
+  </defs>
+
+  <!-- Material 3 rounded squircle container -->
+  <path d="M256 26 C380 26 486 46 486 256 C486 466 380 486 256 486 C132 486 26 466 26 256 C26 46 132 26 256 26 Z" fill="url(#clipoBg)" />
+  <path d="M256 30 C376 30 482 50 482 256 C482 462 376 482 256 482 C136 482 30 462 30 256 C30 50 136 30 256 30 Z" fill="none" stroke="#B0C6FF" stroke-opacity="0.16" stroke-width="4" />
+
+  <!-- Rear flowing stream ribbon -->
+  <path d="M126 232 L256 154 L386 232 L386 276 L256 198 L126 276 Z" fill="#1D64D8" opacity="0.92" />
+
+  <!-- Left ribbon turning down -->
+  <path d="M126 232 C126 226 128 220 134 216 L134 268 C134 274 139 280 146 284 L232 332 C226 312 222 296 222 284 L126 232 Z" fill="url(#ribbonLeft)" opacity="0.95" />
+  <path d="M126 232 L222 284 C232 292 238 302 242 318 L242 346 L140 288 C131 282 126 274 126 264 Z" fill="url(#ribbonLeft)" />
+
+  <!-- Right ribbon turning down -->
+  <path d="M386 232 L290 284 C280 292 274 302 270 318 L270 346 L372 288 C381 282 386 274 386 264 Z" fill="url(#ribbonRight)" />
+  <path d="M386 232 L310 274 L310 316 L372 282 C381 277 386 270 386 262 Z" fill="#529DFF" opacity="0.88" />
+
+  <!-- Central downward arrow flowing out of ribbon -->
+  <path d="M214 294 C234 294 248 308 256 326 C264 308 278 294 298 294 C284 316 284 334 284 352 L314 352 C322 352 326 361 320 367 L262 426 C259 429 253 429 250 426 L192 367 C186 361 190 352 198 352 L228 352 C228 334 228 316 214 294 Z" fill="url(#arrowGrad)" />
+
+  <!-- Rounded Material 3 geometric play prism -->
+  <path d="M212 104 C198 96 184 105 184 121 L184 229 C184 245 198 254 212 246 L306 192 C320 184 320 166 306 158 Z"
+        fill="none" stroke="url(#playGrad)" stroke-width="34" stroke-linejoin="round" stroke-linecap="round" />
+</svg>

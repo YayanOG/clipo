@@ -1,0 +1,272 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import type {
+  AppSettings,
+  BinaryInfo,
+  BinaryInstallProgressEvent,
+  CommandTemplate,
+  CommandTemplateInput,
+  EnqueueRequest,
+  HistoryItem,
+  MediaMetadata,
+  QueueItem,
+  QueueProgressEvent,
+} from "../types/ipc";
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+}
+
+const DEFAULT_BROWSER_SETTINGS: AppSettings = {
+  downloadDir: "",
+  maxConcurrent: 3,
+  themeMode: "system",
+  accentColor: "blue",
+  language: "es",
+  filenameTemplate: "%(title)s.%(ext)s",
+  defaultVideoContainer: "mp4",
+  defaultAudioContainer: "mp3",
+  embedMetadata: true,
+  embedThumbnail: true,
+  embedChapters: true,
+  useAria2c: false,
+  cookiesFile: null,
+  cookiesFromBrowser: null,
+  sponsorblockDefault: null,
+  clipboardAutoDetect: true,
+};
+
+function requireTauri(): void {
+  if (!isTauriRuntime()) {
+    throw new Error("Tauri desktop runtime is not available in browser preview.");
+  }
+}
+
+export async function checkBinaries(): Promise<BinaryInfo[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { name: "yt-dlp", installed: false, version: null, path: null, source: "missing" },
+      { name: "ffmpeg", installed: false, version: null, path: null, source: "missing" },
+      { name: "ffprobe", installed: false, version: null, path: null, source: "missing" },
+      { name: "aria2c", installed: false, version: null, path: null, source: "missing" },
+    ];
+  }
+  return invoke<BinaryInfo[]>("check_binaries", {});
+}
+
+export async function installOrUpdateBinaries(
+  targets?: string[] | null
+): Promise<BinaryInfo[]> {
+  requireTauri();
+  return invoke<BinaryInfo[]>("install_or_update_binaries", {
+    targets: targets ?? null,
+  });
+}
+
+export async function extractMetadata(
+  url: string,
+  cookiesFile?: string | null,
+  cookiesFromBrowser?: string | null
+): Promise<MediaMetadata> {
+  requireTauri();
+  return invoke<MediaMetadata>("extract_metadata", {
+    url,
+    cookiesFile: cookiesFile ?? null,
+    cookiesFromBrowser: cookiesFromBrowser ?? null,
+  });
+}
+
+export async function searchVideos(
+  query: string,
+  provider?: string | null,
+  limit?: number | null
+): Promise<MediaMetadata> {
+  requireTauri();
+  return invoke<MediaMetadata>("search_videos", {
+    query,
+    provider: provider ?? null,
+    limit: limit ?? 12,
+  });
+}
+
+export async function previewCommand(request: EnqueueRequest): Promise<string> {
+  if (!isTauriRuntime()) {
+    const parts = ["yt-dlp"];
+    if (request.mode === "audio") {
+      parts.push("-x", "--audio-format", request.container || "mp3");
+      if (request.audioBitrate) parts.push("--audio-quality", request.audioBitrate);
+    } else if (request.mode === "video") {
+      if (request.formatSelector) parts.push("-f", request.formatSelector);
+      if (request.container) parts.push("--merge-output-format", request.container);
+    }
+    if (request.embedMetadata) parts.push("--embed-metadata");
+    if (request.embedThumbnail) parts.push("--embed-thumbnail");
+    if (request.embedChapters) parts.push("--embed-chapters");
+    if (request.sponsorblockRemove) {
+      parts.push("--sponsorblock-remove", request.sponsorblockRemove);
+    }
+    if (request.trim?.start || request.trim?.end) {
+      parts.push(
+        "--download-sections",
+        `*${request.trim.start || "0"}-${request.trim.end || "inf"}`
+      );
+      if (request.trim.forceKeyframes) parts.push("--force-keyframes-at-cuts");
+    }
+    if (request.writeSubs) {
+      parts.push("--write-subs");
+      if (request.subLangs) parts.push("--sub-langs", request.subLangs);
+      if (request.embedSubs) parts.push("--embed-subs");
+    }
+    if (request.playlistItems) parts.push("--playlist-items", request.playlistItems);
+    if (request.customArgs) parts.push(request.customArgs);
+    parts.push(`"${request.url}"`);
+    return parts.join(" ");
+  }
+  return invoke<string>("preview_command", { request });
+}
+
+export async function getQueue(): Promise<QueueItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<QueueItem[]>("get_queue", {});
+}
+
+export async function enqueueDownload(request: EnqueueRequest): Promise<QueueItem> {
+  requireTauri();
+  return invoke<QueueItem>("enqueue_download", { request });
+}
+
+export async function pauseDownload(id: string): Promise<void> {
+  requireTauri();
+  return invoke<void>("pause_download", { id });
+}
+
+export async function resumeDownload(id: string): Promise<void> {
+  requireTauri();
+  return invoke<void>("resume_download", { id });
+}
+
+export async function cancelDownload(id: string): Promise<void> {
+  requireTauri();
+  return invoke<void>("cancel_download", { id });
+}
+
+export async function retryDownload(id: string): Promise<QueueItem> {
+  requireTauri();
+  return invoke<QueueItem>("retry_download", { id });
+}
+
+export async function removeQueueItem(id: string): Promise<void> {
+  requireTauri();
+  return invoke<void>("remove_queue_item", { id });
+}
+
+export async function clearFinishedQueue(): Promise<number> {
+  requireTauri();
+  return invoke<number>("clear_finished_queue", {});
+}
+
+export async function getHistory(
+  search?: string | null,
+  modeFilter?: string | null
+): Promise<HistoryItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryItem[]>("get_history", {
+    search: search ?? null,
+    modeFilter: modeFilter ?? null,
+  });
+}
+
+export async function deleteHistoryItem(
+  id: string,
+  deleteFile: boolean
+): Promise<void> {
+  requireTauri();
+  return invoke<void>("delete_history_item", { id, deleteFile });
+}
+
+export async function clearHistory(): Promise<void> {
+  requireTauri();
+  return invoke<void>("clear_history", {});
+}
+
+export async function getTemplates(): Promise<CommandTemplate[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<CommandTemplate[]>("get_templates", {});
+}
+
+export async function upsertTemplate(
+  input: CommandTemplateInput
+): Promise<CommandTemplate> {
+  requireTauri();
+  return invoke<CommandTemplate>("upsert_template", { input });
+}
+
+export async function deleteTemplate(id: number): Promise<void> {
+  requireTauri();
+  return invoke<void>("delete_template", { id });
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  if (!isTauriRuntime()) return { ...DEFAULT_BROWSER_SETTINGS };
+  return invoke<AppSettings>("get_settings", {});
+}
+
+export async function updateSettings(settings: AppSettings): Promise<AppSettings> {
+  if (!isTauriRuntime()) return settings;
+  return invoke<AppSettings>("update_settings", { settings });
+}
+
+export async function openPathInExplorer(
+  path: string,
+  revealInFolder: boolean
+): Promise<void> {
+  requireTauri();
+  return invoke<void>("open_path_in_explorer", { path, revealInFolder });
+}
+
+export async function listenQueueProgress(
+  handler: (event: QueueProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<QueueProgressEvent>("queue://progress", (ev) => {
+    handler(ev.payload);
+  });
+}
+
+export async function listenBinaryProgress(
+  handler: (event: BinaryInstallProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<BinaryInstallProgressEvent>("binaries://progress", (ev) => {
+    handler(ev.payload);
+  });
+}
+
+export async function pickDirectory(defaultPath?: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await open({
+    directory: true,
+    multiple: false,
+    defaultPath: defaultPath || undefined,
+  });
+  return typeof result === "string" ? result : null;
+}
+
+export async function pickFile(
+  filters?: Array<{ name: string; extensions: string[] }>
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await open({
+    directory: false,
+    multiple: false,
+    filters,
+  });
+  return typeof result === "string" ? result : null;
+}

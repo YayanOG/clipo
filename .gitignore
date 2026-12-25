@@ -1,0 +1,65 @@
+# Reference Android repository (READ-ONLY, NEVER COMMIT)
+/ref-android/
+ref-android/
+
+# Graphify local knowledge graph outputs
+/graphify-out/
+graphify-out/
+
+# Rust / Cargo / Tauri build outputs
+/target/
+/src-tauri/target/
+crates/*/target/
+**/*.rs.bk
+
+# Node / Vite / Frontend outputs
+/node_modules/
+node_modules/
+/dist/
+dist/
+/.vite/
+.vite/
+
+# Runtime-downloaded binaries & installers
+/bin/
+bin/
+yt-dlp
+yt-dlp.exe
+yt-dlp_*
+ffmpeg
+ffmpeg.exe
+ffprobe
+ffprobe.exe
+aria2c
+aria2c.exe
+*.msi
+*.exe
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite*
+
+# Environment, cookies, logs, keys, and secrets
+.env
+.env.*
+.env*
+*cookies*
+*.cookies
+*.log
+/logs/
+logs/
+*.pem
+*.key
+*.pfx
+*.p12
+secrets.*
+.auth_token*
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
