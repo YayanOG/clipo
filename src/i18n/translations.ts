@@ -114,9 +114,31 @@ export interface Translations {
     sbPreview: string;
     subtitles: string;
     writeSubs: string;
+    writeAutoSubs: string;
     embedSubs: string;
+    subFormat: string;
     subLangs: string;
     subLangsPlaceholder: string;
+    subManualBadge: string;
+    subAutoBadge: string;
+    subSelectAll: string;
+    subSelectManual: string;
+    subSelectNone: string;
+    subNoTracks: string;
+    subWebmWarning: string;
+    videoStreamSection: string;
+    audioStreamSection: string;
+    audioAutoBest: string;
+    audioAllDubs: string;
+    audioClearSelection: string;
+    audioMultiBadge: string;
+    compatMp4OpusTitle: string;
+    compatMp4OpusDesc: string;
+    compatRecodeAudioLabel: string;
+    compatVp9Mp4Desc: string;
+    cookiesActiveChip: string;
+    cookiesOffChip: string;
+    manageCookies: string;
     outputOptions: string;
     outputDir: string;
     filenameTemplate: string;
@@ -231,6 +253,31 @@ export interface Translations {
     embedChaptersDesc: string;
     sponsorblockDefaultLabel: string;
     cookiesSection: string;
+    cookiesDesc: string;
+    useCookiesLabel: string;
+    useCookiesDesc: string;
+    cookieLoginUrlLabel: string;
+    cookieProfileNameLabel: string;
+    cookieProfileNamePlaceholder: string;
+    cookieOpenBrowserBtn: string;
+    cookieBrowserActiveTitle: string;
+    cookieBrowserActiveDesc: string;
+    cookieExtractSaveBtn: string;
+    cookieCloseBrowserBtn: string;
+    cookieClearSessionBtn: string;
+    cookieSavedProfilesTitle: string;
+    cookieNoProfiles: string;
+    cookieCountLabel: string;
+    cookieActiveBadge: string;
+    cookieActivateBtn: string;
+    cookieDeactivateBtn: string;
+    cookieTestBtn: string;
+    cookieImportBtn: string;
+    cookieExtractedToast: string;
+    cookieImportedToast: string;
+    cookieDeletedToast: string;
+    cookieSessionClearedToast: string;
+    cookiePrivacyNote: string;
     cookiesFileLabel: string;
     cookiesFilePlaceholder: string;
     cookiesBrowserLabel: string;
@@ -383,10 +430,32 @@ const ES: Translations = {
     sbMusicOfftopic: "No música",
     sbPreview: "Vista previa",
     subtitles: "Subtítulos",
-    writeSubs: "Descargar subtítulos",
+    writeSubs: "Guardar como archivos externos",
+    writeAutoSubs: "Incluir automáticos",
     embedSubs: "Incrustar en el video",
+    subFormat: "Formato externo",
     subLangs: "Idiomas",
     subLangsPlaceholder: "es,en",
+    subManualBadge: "Manual",
+    subAutoBadge: "Auto",
+    subSelectAll: "Todos",
+    subSelectManual: "Solo manuales",
+    subSelectNone: "Ninguno",
+    subNoTracks: "Este video no reporta subtítulos.",
+    subWebmWarning: "WEBM no siempre soporta subtítulos incrustados en todos los reproductores; MKV es más compatible.",
+    videoStreamSection: "Pista de video",
+    audioStreamSection: "Pistas de audio / doblajes",
+    audioAutoBest: "Auto (mejor audio)",
+    audioAllDubs: "Todos los doblajes",
+    audioClearSelection: "Limpiar",
+    audioMultiBadge: "Multi-audio",
+    compatMp4OpusTitle: "Compatibilidad contenedor MP4",
+    compatMp4OpusDesc: "Opus/Vorbis dentro de MP4 puede no sonar en reproductores nativos de Windows. Puedes recodificar solo el audio a AAC o elegir MKV.",
+    compatRecodeAudioLabel: "Recodificar audio a AAC (192k) para compatibilidad MP4",
+    compatVp9Mp4Desc: "VP9 en MP4 es soportado en navegadores y reproductores modernos; si tienes problemas, usa MKV.",
+    cookiesActiveChip: "Cookies activas",
+    cookiesOffChip: "Sin cookies",
+    manageCookies: "Gestionar",
     outputOptions: "Salida y metadatos",
     outputDir: "Carpeta de destino",
     filenameTemplate: "Plantilla de nombre",
@@ -500,10 +569,35 @@ const ES: Translations = {
     embedThumbnailDesc: "Usa la miniatura como carátula incrustada.",
     embedChaptersDesc: "Conserva los capítulos del video cuando existan.",
     sponsorblockDefaultLabel: "SponsorBlock predeterminado",
-    cookiesSection: "Cookies y autenticación",
-    cookiesFileLabel: "Archivo cookies.txt",
+    cookiesSection: "Cookies / Sesiones",
+    cookiesDesc: "Inicia sesión en un navegador aislado dentro de Clipo para descargar videos con membresía, privados o restringidos por edad.",
+    useCookiesLabel: "Usar cookies automáticamente",
+    useCookiesDesc: "Adjunta el perfil de cookies activo al extraer metadatos (-J) y al descargar (--cookies).",
+    cookieLoginUrlLabel: "Sitio para iniciar sesión",
+    cookieProfileNameLabel: "Nombre del perfil",
+    cookieProfileNamePlaceholder: "youtube-principal",
+    cookieOpenBrowserBtn: "Iniciar sesión para extraer cookies",
+    cookieBrowserActiveTitle: "Ventana de sesión abierta",
+    cookieBrowserActiveDesc: "Cuando termines de iniciar sesión, pulsa Extraer y guardar cookies.",
+    cookieExtractSaveBtn: "Extraer y guardar cookies",
+    cookieCloseBrowserBtn: "Cerrar navegador",
+    cookieClearSessionBtn: "Limpiar sesión",
+    cookieSavedProfilesTitle: "Perfiles guardados",
+    cookieNoProfiles: "Aún no has guardado ninguna sesión de cookies.",
+    cookieCountLabel: "cookies",
+    cookieActiveBadge: "Activo",
+    cookieActivateBtn: "Activar",
+    cookieDeactivateBtn: "Desactivar",
+    cookieTestBtn: "Probar",
+    cookieImportBtn: "Importar cookies.txt",
+    cookieExtractedToast: "Cookies extraídas y guardadas en formato Netscape",
+    cookieImportedToast: "Archivo cookies.txt importado",
+    cookieDeletedToast: "Perfil de cookies eliminado",
+    cookieSessionClearedToast: "Sesión temporal del navegador eliminada",
+    cookiePrivacyNote: "Privacidad: los valores de las cookies nunca se muestran ni se guardan en registros ni crash.log.",
+    cookiesFileLabel: "Archivo cookies.txt activo",
     cookiesFilePlaceholder: "Sin archivo seleccionado",
-    cookiesBrowserLabel: "Extraer cookies del navegador",
+    cookiesBrowserLabel: "O leer desde navegador del sistema",
     binariesSection: "Herramientas nativas",
     binariesDesc: "Gestiona yt-dlp, ffmpeg, ffprobe y aria2c de forma local.",
     installUpdateAll: "Instalar / actualizar todo",
@@ -653,10 +747,32 @@ const EN: Translations = {
     sbMusicOfftopic: "Off-topic music",
     sbPreview: "Preview",
     subtitles: "Subtitles",
-    writeSubs: "Download subtitles",
+    writeSubs: "Save as external files",
+    writeAutoSubs: "Include auto-generated",
     embedSubs: "Embed into video",
+    subFormat: "External format",
     subLangs: "Languages",
     subLangsPlaceholder: "en,es",
+    subManualBadge: "Manual",
+    subAutoBadge: "Auto",
+    subSelectAll: "Select all",
+    subSelectManual: "Manual only",
+    subSelectNone: "None",
+    subNoTracks: "No subtitle tracks reported for this video.",
+    subWebmWarning: "WEBM has limited embedded subtitle support in some players; MKV is recommended.",
+    videoStreamSection: "Video stream",
+    audioStreamSection: "Audio tracks / dubs",
+    audioAutoBest: "Auto (best audio)",
+    audioAllDubs: "All dubs",
+    audioClearSelection: "Clear",
+    audioMultiBadge: "Multi-audio",
+    compatMp4OpusTitle: "MP4 container compatibility",
+    compatMp4OpusDesc: "Opus/Vorbis inside MP4 may not play in native Windows players. You can safely recode audio to AAC or switch to MKV.",
+    compatRecodeAudioLabel: "Recode audio to AAC (192k) for MP4 compatibility",
+    compatVp9Mp4Desc: "VP9 in MP4 works in modern players; switch to MKV if you need maximum compatibility.",
+    cookiesActiveChip: "Cookies active",
+    cookiesOffChip: "No cookies",
+    manageCookies: "Manage",
     outputOptions: "Output & metadata",
     outputDir: "Output folder",
     filenameTemplate: "Filename template",
@@ -770,10 +886,35 @@ const EN: Translations = {
     embedThumbnailDesc: "Embeds thumbnail artwork as cover image.",
     embedChaptersDesc: "Preserves video chapters when available.",
     sponsorblockDefaultLabel: "Default SponsorBlock categories",
-    cookiesSection: "Cookies & authentication",
-    cookiesFileLabel: "cookies.txt file",
+    cookiesSection: "Cookies / Sessions",
+    cookiesDesc: "Sign in using an isolated built-in browser inside Clipo to download member-only, private, or age-restricted videos.",
+    useCookiesLabel: "Use cookies automatically",
+    useCookiesDesc: "Attach the active cookie profile when extracting metadata (-J) and downloading (--cookies).",
+    cookieLoginUrlLabel: "Sign-in URL",
+    cookieProfileNameLabel: "Profile name",
+    cookieProfileNamePlaceholder: "youtube-main",
+    cookieOpenBrowserBtn: "Sign in to extract cookies",
+    cookieBrowserActiveTitle: "Sign-in browser is open",
+    cookieBrowserActiveDesc: "Once signed in, click Extract & save cookies.",
+    cookieExtractSaveBtn: "Extract & save cookies",
+    cookieCloseBrowserBtn: "Close browser",
+    cookieClearSessionBtn: "Clear session",
+    cookieSavedProfilesTitle: "Saved profiles",
+    cookieNoProfiles: "No saved cookie profiles yet.",
+    cookieCountLabel: "cookies",
+    cookieActiveBadge: "Active",
+    cookieActivateBtn: "Activate",
+    cookieDeactivateBtn: "Deactivate",
+    cookieTestBtn: "Test",
+    cookieImportBtn: "Import cookies.txt",
+    cookieExtractedToast: "Cookies extracted and saved in Netscape format",
+    cookieImportedToast: "cookies.txt imported",
+    cookieDeletedToast: "Cookie profile deleted",
+    cookieSessionClearedToast: "Temporary browser session cleared",
+    cookiePrivacyNote: "Privacy: cookie values are never printed, displayed, or written to download logs or crash.log.",
+    cookiesFileLabel: "Active cookies.txt file",
     cookiesFilePlaceholder: "No file selected",
-    cookiesBrowserLabel: "Load cookies from browser",
+    cookiesBrowserLabel: "Or read from system browser",
     binariesSection: "Native binaries",
     binariesDesc: "Manage local yt-dlp, ffmpeg, ffprobe, and aria2c installations.",
     installUpdateAll: "Install / update all",

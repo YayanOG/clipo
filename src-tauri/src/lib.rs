@@ -1,4 +1,5 @@
 pub mod commands;
+mod cookie_browser;
 mod crash;
 
 use std::sync::Arc;
@@ -48,7 +49,7 @@ pub fn run() {
             let binaries = Arc::new(BinaryManager::new(app_data_dir));
             let extractor = Extractor::new(binaries.clone());
 
-            let (progress_tx, _) = tokio::sync::broadcast::channel::<QueueProgressEvent>(256);
+            let (progress_tx, _) = tokio::sync::broadcast::channel::<QueueProgressEvent>(512);
             let queue = QueueEngine::new(db.clone(), binaries.clone(), progress_tx.clone());
 
             let app_handle = app.handle().clone();
@@ -106,6 +107,16 @@ pub fn run() {
             commands::get_settings,
             commands::update_settings,
             commands::open_path_in_explorer,
+            cookie_browser::open_cookie_browser,
+            cookie_browser::get_cookie_browser_status,
+            cookie_browser::close_cookie_browser,
+            cookie_browser::extract_cookie_browser_session,
+            cookie_browser::list_cookie_profiles,
+            cookie_browser::import_cookie_profile,
+            cookie_browser::delete_cookie_profile,
+            cookie_browser::activate_cookie_profile,
+            cookie_browser::test_cookie_profile,
+            cookie_browser::clear_cookie_browser_session,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

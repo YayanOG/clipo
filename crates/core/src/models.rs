@@ -52,6 +52,16 @@ pub struct MediaFormat {
     pub format_note: Option<String>,
     pub has_video: bool,
     pub has_audio: bool,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub language_preference: Option<i64>,
+    #[serde(default)]
+    pub audio_channels: Option<u32>,
+    #[serde(default)]
+    pub asr: Option<u32>,
+    #[serde(default)]
+    pub audio_track: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +207,14 @@ pub struct EnqueueRequest {
     pub duration: Option<f64>,
     pub mode: DownloadMode,
     pub format_selector: Option<String>,
+    #[serde(default)]
+    pub video_format_id: Option<String>,
+    #[serde(default)]
+    pub audio_format_ids: Vec<String>,
+    #[serde(default)]
+    pub audio_multistreams: bool,
+    #[serde(default)]
+    pub recode_audio_for_compat: bool,
     pub container: Option<String>,
     pub audio_bitrate: Option<String>,
     pub output_dir: Option<String>,
@@ -205,6 +223,10 @@ pub struct EnqueueRequest {
     pub embed_thumbnail: bool,
     pub embed_chapters: bool,
     pub write_subs: bool,
+    #[serde(default)]
+    pub write_auto_subs: bool,
+    #[serde(default)]
+    pub sub_format: Option<String>,
     pub sub_langs: Option<String>,
     pub embed_subs: bool,
     pub sponsorblock_remove: Option<String>,
@@ -342,6 +364,8 @@ pub struct AppSettings {
     pub embed_thumbnail: bool,
     pub embed_chapters: bool,
     pub use_aria2c: bool,
+    #[serde(default)]
+    pub use_cookies: bool,
     pub cookies_file: Option<String>,
     pub cookies_from_browser: Option<String>,
     pub sponsorblock_default: Option<String>,
@@ -370,6 +394,7 @@ impl Default for AppSettings {
             embed_thumbnail: true,
             embed_chapters: true,
             use_aria2c: false,
+            use_cookies: false,
             cookies_file: None,
             cookies_from_browser: None,
             sponsorblock_default: None,
@@ -386,4 +411,33 @@ pub struct ParsedProgress {
     pub total_bytes: Option<u64>,
     pub speed: Option<String>,
     pub eta: Option<String>,
+}
+
+/// Safe metadata about a saved cookie profile. Never contains cookie values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieProfileInfo {
+    pub name: String,
+    pub file_path: String,
+    pub domains: Vec<String>,
+    pub cookie_count: usize,
+    pub updated_at: String,
+    pub active: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieBrowserStatus {
+    pub open: bool,
+    pub current_url: Option<String>,
+    pub profile_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieTestResult {
+    pub ok: bool,
+    pub profile_name: String,
+    pub message: String,
 }

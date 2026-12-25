@@ -93,6 +93,17 @@ impl BinaryManager {
         self.resolve_with_source(name).0
     }
 
+    /// Detect a supported JavaScript runtime for yt-dlp (YouTube EJS challenges).
+    /// Searches in yt-dlp's recommended order: deno, node, bun, quickjs.
+    pub fn detect_js_runtime(&self) -> Option<(String, PathBuf)> {
+        for runtime in ["deno", "node", "bun", "quickjs"] {
+            if let Some(path) = self.resolve_binary(runtime) {
+                return Some((runtime.to_string(), path));
+            }
+        }
+        None
+    }
+
     async fn read_version(&self, name: &str, path: &Path) -> Option<String> {
         let flag = match name {
             "ffmpeg" | "ffprobe" => "-version",

@@ -7,6 +7,9 @@ import type {
   BinaryInstallProgressEvent,
   CommandTemplate,
   CommandTemplateInput,
+  CookieBrowserStatus,
+  CookieProfileInfo,
+  CookieTestResult,
   EnqueueRequest,
   HistoryItem,
   MediaMetadata,
@@ -37,6 +40,7 @@ const DEFAULT_BROWSER_SETTINGS: AppSettings = {
   embedThumbnail: true,
   embedChapters: true,
   useAria2c: false,
+  useCookies: false,
   cookiesFile: null,
   cookiesFromBrowser: null,
   sponsorblockDefault: null,
@@ -269,4 +273,80 @@ export async function pickFile(
     filters,
   });
   return typeof result === "string" ? result : null;
+}
+
+export async function openCookieBrowser(url: string): Promise<CookieBrowserStatus> {
+  requireTauri();
+  return invoke<CookieBrowserStatus>("open_cookie_browser", { url });
+}
+
+export async function getCookieBrowserStatus(): Promise<CookieBrowserStatus> {
+  if (!isTauriRuntime()) {
+    return { open: false, currentUrl: null, profileDir: "" };
+  }
+  return invoke<CookieBrowserStatus>("get_cookie_browser_status", {});
+}
+
+export async function closeCookieBrowser(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("close_cookie_browser", {});
+}
+
+export async function extractCookieBrowserSession(
+  profileName: string,
+  closeAfter = false,
+  activate = true
+): Promise<CookieProfileInfo> {
+  requireTauri();
+  return invoke<CookieProfileInfo>("extract_cookie_browser_session", {
+    profileName,
+    closeAfter,
+    activate,
+  });
+}
+
+export async function listCookieProfiles(): Promise<CookieProfileInfo[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<CookieProfileInfo[]>("list_cookie_profiles", {});
+}
+
+export async function importCookieProfile(
+  sourcePath: string,
+  profileName?: string | null,
+  activate = true
+): Promise<CookieProfileInfo> {
+  requireTauri();
+  return invoke<CookieProfileInfo>("import_cookie_profile", {
+    sourcePath,
+    profileName: profileName ?? null,
+    activate,
+  });
+}
+
+export async function deleteCookieProfile(profileName: string): Promise<void> {
+  requireTauri();
+  return invoke<void>("delete_cookie_profile", { profileName });
+}
+
+export async function activateCookieProfile(
+  profileName: string | null
+): Promise<AppSettings> {
+  requireTauri();
+  return invoke<AppSettings>("activate_cookie_profile", { profileName });
+}
+
+export async function testCookieProfile(
+  profileName: string,
+  testUrl?: string | null
+): Promise<CookieTestResult> {
+  requireTauri();
+  return invoke<CookieTestResult>("test_cookie_profile", {
+    profileName,
+    testUrl: testUrl ?? null,
+  });
+}
+
+export async function clearCookieBrowserSession(): Promise<void> {
+  requireTauri();
+  return invoke<void>("clear_cookie_browser_session", {});
 }

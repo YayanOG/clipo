@@ -8,8 +8,9 @@ import type {
 } from "../types/ipc";
 import type { Translations } from "../i18n/translations";
 import { ACCENT_ORDER, ACCENT_PALETTES } from "../theme/palettes";
-import { pickDirectory, pickFile } from "../services/tauri";
+import { pickDirectory } from "../services/tauri";
 import { ClipoLogo } from "./ClipoLogo";
+import { CookieAuthPanel } from "./CookieAuthPanel";
 import { Icon } from "./Icon";
 
 interface SettingsViewProps {
@@ -20,6 +21,7 @@ interface SettingsViewProps {
   t: Translations;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onInstallBinaries: (targets?: string[]) => void;
+  onNotify: (message: string, tone: "info" | "success" | "error") => void;
 }
 
 const FILENAME_VARS = [
@@ -28,14 +30,6 @@ const FILENAME_VARS = [
   "%(id)s",
   "%(resolution)s",
   "%(ext)s",
-];
-
-const BROWSER_OPTIONS = [
-  { value: "", label: "None" },
-  { value: "chrome", label: "Google Chrome" },
-  { value: "edge", label: "Microsoft Edge" },
-  { value: "firefox", label: "Mozilla Firefox" },
-  { value: "brave", label: "Brave" },
 ];
 
 const VIDEO_CONTAINERS = ["mp4", "mkv", "webm", "mov"];
@@ -49,6 +43,7 @@ export function SettingsView({
   t,
   onUpdateSettings,
   onInstallBinaries,
+  onNotify,
 }: SettingsViewProps) {
   const themeModes: Array<{ id: ThemeMode; icon: string; label: string }> = [
     { id: "light", icon: "light_mode", label: t.theme.light },
@@ -60,11 +55,6 @@ export function SettingsView({
   const handleBrowseFolder = async () => {
     const dir = await pickDirectory(settings.downloadDir);
     if (dir) onUpdateSettings({ downloadDir: dir });
-  };
-
-  const handleBrowseCookies = async () => {
-    const file = await pickFile([{ name: "Cookies TXT", extensions: ["txt"] }]);
-    if (file) onUpdateSettings({ cookiesFile: file });
   };
 
   const appendTemplateVar = (token: string) => {
@@ -442,72 +432,13 @@ export function SettingsView({
         </label>
       </section>
 
-      {/* Cookies & Authentication */}
-      <section className="rounded-[28px] bg-surface-container border border-outline-variant/55 p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2.5">
-          <Icon name="cookie" filled size={22} className="text-primary" />
-          <h2 className="text-base sm:text-lg font-bold">
-            {t.settings.cookiesSection}
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="text-sm font-semibold">
-              {t.settings.cookiesFileLabel}
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={settings.cookiesFile || ""}
-                onChange={(e) =>
-                  onUpdateSettings({ cookiesFile: e.target.value.trim() || null })
-                }
-                placeholder={t.settings.cookiesFilePlaceholder}
-                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/60 text-xs font-mono focus:border-primary focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleBrowseCookies}
-                className="h-10 px-3.5 rounded-xl bg-secondary-container text-on-secondary-container text-xs font-semibold shrink-0"
-              >
-                {t.common.browse}
-              </button>
-              {settings.cookiesFile && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ cookiesFile: null })}
-                  className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center shrink-0"
-                  aria-label={t.common.clear}
-                >
-                  <Icon name="close" size={16} />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <label className="block space-y-1.5">
-            <span className="text-sm font-semibold">
-              {t.settings.cookiesBrowserLabel}
-            </span>
-            <select
-              value={settings.cookiesFromBrowser || ""}
-              onChange={(e) =>
-                onUpdateSettings({
-                  cookiesFromBrowser: e.target.value || null,
-                })
-              }
-              className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-outline-variant/60 text-sm focus:border-primary focus:outline-none"
-            >
-              {BROWSER_OPTIONS.map((b) => (
-                <option key={b.value || "none"} value={b.value}>
-                  {b.value === "" ? t.common.none : b.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </section>
+      {/* Cookies / Sessions (Built-in isolated WebView2 browser) */}
+      <CookieAuthPanel
+        settings={settings}
+        t={t}
+        onUpdateSettings={onUpdateSettings}
+        onNotify={onNotify}
+      />
 
       {/* Native Binaries Manager */}
       <section className="rounded-[28px] bg-surface-container border border-outline-variant/55 p-5 sm:p-6 space-y-4">
@@ -624,12 +555,12 @@ export function SettingsView({
 
       {/* About Clipo */}
       <section className="rounded-[28px] bg-surface-container border border-outline-variant/55 p-5 sm:p-6 flex flex-col sm:flex-row items-start gap-4">
-        <ClipoLogo size={54} className="rounded-2xl shadow-sm shrink-0" />
+        <ClipoLogo size={54} className="shrink-0" />
         <div className="space-y-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-bold text-on-surface">{t.appName}</h2>
             <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold font-mono">
-              v0.1.1
+              v0.1.2
             </span>
             <span className="px-2.5 py-0.5 rounded-full bg-surface-container-highest text-on-surface-variant text-xs font-semibold">
               GPL-3.0

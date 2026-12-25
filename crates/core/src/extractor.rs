@@ -20,6 +20,16 @@ pub struct Extractor {
     binaries: Arc<BinaryManager>,
 }
 
+pub fn append_js_runtime_args(args: &mut Vec<String>, binaries: &BinaryManager) {
+    if args.iter().any(|a| a == "--js-runtimes" || a == "--no-js-runtimes") {
+        return;
+    }
+    if let Some((runtime, path)) = binaries.detect_js_runtime() {
+        args.push("--js-runtimes".to_string());
+        args.push(format!("{runtime}:{}", path.display()));
+    }
+}
+
 impl Extractor {
     pub fn new(binaries: Arc<BinaryManager>) -> Self {
         Self { binaries }
@@ -48,6 +58,8 @@ impl Extractor {
             "utf-8".to_string(),
         ];
 
+        append_js_runtime_args(&mut args, &self.binaries);
+
         if looks_like_playlist(trimmed) {
             args.push("--flat-playlist".to_string());
         } else {
@@ -67,8 +79,11 @@ impl Extractor {
 
         let mut cmd = tokio::process::Command::new(ytdlp);
         cmd.args(&args)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONIOENCODING", "utf-8");
         configure_tokio_command_no_window(&mut cmd);
 
         let output = cmd
@@ -120,18 +135,24 @@ impl Extractor {
             _ => format!("ytsearch{count}:{trimmed}"),
         };
 
+        let mut args = vec![
+            "--dump-single-json".to_string(),
+            "--flat-playlist".to_string(),
+            "--no-warnings".to_string(),
+            "--encoding".to_string(),
+            "utf-8".to_string(),
+        ];
+        append_js_runtime_args(&mut args, &self.binaries);
+        args.push("--".to_string());
+        args.push(search_expr.clone());
+
         let mut cmd = tokio::process::Command::new(ytdlp);
-        cmd.args([
-            "--dump-single-json",
-            "--flat-playlist",
-            "--no-warnings",
-            "--encoding",
-            "utf-8",
-            "--",
-            &search_expr,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONIOENCODING", "utf-8");
         configure_tokio_command_no_window(&mut cmd);
 
         let output = cmd
@@ -337,6 +358,30 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
                         .as_deref()
                         .is_some_and(|c| !c.is_empty() && c != "none");
 
+                    let language = f
+                        .get("language")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                        .map(ToString::to_string);
+                    let format_note = f
+                        .get("format_note")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    let audio_track = f
+                        .get("audio_track")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            if has_audio && !has_video {
+                                language.clone().or_else(|| format_note.clone())
+                            } else {
+                                None
+                            }
+                        });
+
                     Some(MediaFormat {
                         format_id,
                         ext,
@@ -354,12 +399,14 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
                         tbr: f.get("tbr").and_then(|v| v.as_f64()),
                         vbr: f.get("vbr").and_then(|v| v.as_f64()),
                         abr: f.get("abr").and_then(|v| v.as_f64()),
-                        format_note: f
-                            .get("format_note")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string),
+                        format_note,
                         has_video,
                         has_audio,
+                        language,
+                        language_preference: f.get("language_preference").and_then(|v| v.as_i64()),
+                        audio_channels: f.get("audio_channels").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        asr: f.get("asr").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        audio_track,
                     })
                 })
                 .collect()
@@ -532,11 +579,15 @@ pub fn build_ytdlp_args(
     default_output_dir: &Path,
     is_resume: bool,
 ) -> Vec<String> {
+    // IMPORTANT: `--print` implicitly enables `--quiet` in yt-dlp, which hides all
+    // extraction, download, warning, and ffmpeg merge output. Always pass
+    // `--no-quiet` and `--no-simulate` so live progress and diagnostics stay visible.
     let mut args = vec![
         "--newline".to_string(),
+        "--no-quiet".to_string(),
+        "--no-simulate".to_string(),
         "--encoding".to_string(),
         "utf-8".to_string(),
-        "--no-warnings".to_string(),
         "--progress".to_string(),
         "--progress-template".to_string(),
         PROGRESS_TEMPLATE.to_string(),
@@ -547,6 +598,8 @@ pub fn build_ytdlp_args(
     if is_resume {
         args.push("--continue".to_string());
     }
+
+    append_js_runtime_args(&mut args, binaries);
 
     if let Some(ffmpeg_path) = binaries.resolve_binary("ffmpeg") {
         if let Some(parent) = ffmpeg_path.parent() {
@@ -567,28 +620,83 @@ pub fn build_ytdlp_args(
     args.push(template.to_string());
 
     let mut url_already_present = false;
+    let audio_ids: Vec<String> = req
+        .audio_format_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
 
     match req.mode {
         DownloadMode::Video => {
-            let selector = non_empty(req.format_selector.as_deref())
-                .unwrap_or("bestvideo+bestaudio/best");
+            let vid = non_empty(req.video_format_id.as_deref());
+            let selector = match (vid, audio_ids.is_empty()) {
+                (Some(v), false) => format!("{v}+{}", audio_ids.join("+")),
+                (Some(v), true) => {
+                    if let Some(explicit) = non_empty(req.format_selector.as_deref()) {
+                        explicit.to_string()
+                    } else {
+                        format!("{v}+bestaudio/{v}/best")
+                    }
+                }
+                (None, false) => format!("bestvideo+{}", audio_ids.join("+")),
+                (None, true) => non_empty(req.format_selector.as_deref())
+                    .unwrap_or("bestvideo+bestaudio/best")
+                    .to_string(),
+            };
             args.push("-f".to_string());
-            args.push(selector.to_string());
+            args.push(selector.clone());
 
-            let container = non_empty(req.container.as_deref()).unwrap_or("mp4");
+            let multi_stream_count = selector
+                .split('/')
+                .next()
+                .map(|part| part.matches('+').count())
+                .unwrap_or(0);
+            if audio_ids.len() > 1 || req.audio_multistreams || multi_stream_count >= 2 {
+                args.push("--audio-multistreams".to_string());
+            }
+
+            let container = non_empty(req.container.as_deref())
+                .unwrap_or("mp4")
+                .to_ascii_lowercase();
             args.push("--merge-output-format".to_string());
-            args.push(container.to_string());
+            args.push(container.clone());
+            args.push("--remux-video".to_string());
+            args.push(container.clone());
+
+            if req.recode_audio_for_compat && (container == "mp4" || container == "mov") {
+                args.push("--postprocessor-args".to_string());
+                args.push("Merger+ffmpeg_o:-c:v copy -c:a aac -b:a 192k".to_string());
+            }
         }
         DownloadMode::Audio => {
+            if let Some(first_audio) = audio_ids.first() {
+                args.push("-f".to_string());
+                args.push(first_audio.clone());
+            } else if let Some(explicit) = non_empty(req.format_selector.as_deref()) {
+                args.push("-f".to_string());
+                args.push(explicit.to_string());
+            }
+
             args.push("-x".to_string());
 
-            let container = non_empty(req.container.as_deref()).unwrap_or("mp3");
+            let container = non_empty(req.container.as_deref())
+                .unwrap_or("mp3")
+                .to_ascii_lowercase();
             args.push("--audio-format".to_string());
-            args.push(container.to_string());
+            args.push(container.clone());
 
             let quality = non_empty(req.audio_bitrate.as_deref()).unwrap_or("0");
             args.push("--audio-quality".to_string());
             args.push(quality.to_string());
+
+            if req.embed_thumbnail
+                && matches!(container.as_str(), "mp3" | "m4a" | "flac" | "opus")
+            {
+                args.push("--convert-thumbnails".to_string());
+                args.push("jpg".to_string());
+            }
         }
         DownloadMode::Command => {
             if let Some(raw) = non_empty(req.custom_args.as_deref()) {
@@ -613,20 +721,35 @@ pub fn build_ytdlp_args(
             args.push("--embed-chapters".to_string());
         }
 
-        if req.write_subs {
+        // In yt-dlp, `--embed-subs` requires `--write-subs` (and/or `--write-auto-subs`)
+        // to actually fetch the subtitle tracks before muxing. When the user only wants
+        // embedded subs (not standalone external files), `--compat-options no-keep-subs`
+        // cleans up the temporary subtitle file after embedding.
+        if req.write_subs || req.embed_subs {
             args.push("--write-subs".to_string());
+        }
+        if req.write_auto_subs {
             args.push("--write-auto-subs".to_string());
-            if let Some(langs) = non_empty(req.sub_langs.as_deref()) {
-                args.push("--sub-langs".to_string());
-                args.push(langs.to_string());
-            }
         }
         if req.embed_subs {
             args.push("--embed-subs".to_string());
             if !req.write_subs {
-                if let Some(langs) = non_empty(req.sub_langs.as_deref()) {
-                    args.push("--sub-langs".to_string());
-                    args.push(langs.to_string());
+                args.push("--compat-options".to_string());
+                args.push("no-keep-subs".to_string());
+            }
+        }
+        if req.write_subs || req.write_auto_subs || req.embed_subs {
+            if let Some(langs) = non_empty(req.sub_langs.as_deref()) {
+                args.push("--sub-langs".to_string());
+                args.push(langs.to_string());
+            }
+            if req.write_subs {
+                if let Some(fmt) = non_empty(req.sub_format.as_deref()) {
+                    let fmt_lower = fmt.to_ascii_lowercase();
+                    args.push("--sub-format".to_string());
+                    args.push(format!("{fmt_lower}/best"));
+                    args.push("--convert-subtitles".to_string());
+                    args.push(fmt_lower);
                 }
             }
         }
@@ -849,6 +972,10 @@ mod tests {
             duration: Some(120.0),
             mode,
             format_selector: None,
+            video_format_id: None,
+            audio_format_ids: Vec::new(),
+            audio_multistreams: false,
+            recode_audio_for_compat: false,
             container: None,
             audio_bitrate: None,
             output_dir: None,
@@ -857,6 +984,8 @@ mod tests {
             embed_thumbnail: false,
             embed_chapters: false,
             write_subs: false,
+            write_auto_subs: false,
+            sub_format: None,
             sub_langs: None,
             embed_subs: false,
             sponsorblock_remove: None,
@@ -954,10 +1083,13 @@ mod tests {
         req.playlist_items = Some("1,3".to_string());
 
         let args = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), true);
+        assert!(args.contains(&"--no-quiet".to_string()));
+        assert!(args.contains(&"--no-simulate".to_string()));
         assert!(args.contains(&"--continue".to_string()));
         assert!(args.contains(&"-f".to_string()));
         assert!(args.contains(&"bestvideo[height<=1080]+bestaudio".to_string()));
         assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"--remux-video".to_string()));
         assert!(args.contains(&"mkv".to_string()));
         assert!(args.contains(&"--embed-metadata".to_string()));
         assert!(args.contains(&"--embed-thumbnail".to_string()));
@@ -975,16 +1107,47 @@ mod tests {
     }
 
     #[test]
+    fn builds_modular_multi_audio_and_compat_recode_args() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-nonexistent-bin"));
+        let mut req = base_request(DownloadMode::Video);
+        req.video_format_id = Some("247".to_string());
+        req.audio_format_ids = vec!["251-1".to_string(), "251-2".to_string()];
+        req.container = Some("mp4".to_string());
+        req.recode_audio_for_compat = true;
+        req.embed_subs = true;
+        req.write_subs = false;
+        req.write_auto_subs = true;
+        req.sub_langs = Some("es,en".to_string());
+
+        let args = build_ytdlp_args(&req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        assert!(args.contains(&"247+251-1+251-2".to_string()));
+        assert!(args.contains(&"--audio-multistreams".to_string()));
+        assert!(args.contains(&"--postprocessor-args".to_string()));
+        assert!(args.contains(&"Merger+ffmpeg_o:-c:v copy -c:a aac -b:a 192k".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"--write-auto-subs".to_string()));
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--compat-options".to_string()));
+        assert!(args.contains(&"no-keep-subs".to_string()));
+    }
+
+    #[test]
     fn builds_audio_args_and_command_args() {
         let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-nonexistent-bin"));
         let mut audio_req = base_request(DownloadMode::Audio);
+        audio_req.audio_format_ids = vec!["251".to_string()];
         audio_req.container = Some("flac".to_string());
         audio_req.audio_bitrate = Some("320K".to_string());
+        audio_req.embed_thumbnail = true;
         let audio_args =
             build_ytdlp_args(&audio_req, &bm, &PathBuf::from("Downloads/Clipo"), false);
+        assert!(audio_args.contains(&"-f".to_string()));
+        assert!(audio_args.contains(&"251".to_string()));
         assert!(audio_args.contains(&"-x".to_string()));
         assert!(audio_args.contains(&"flac".to_string()));
         assert!(audio_args.contains(&"320K".to_string()));
+        assert!(audio_args.contains(&"--convert-thumbnails".to_string()));
+        assert!(audio_args.contains(&"jpg".to_string()));
 
         let mut cmd_req = base_request(DownloadMode::Command);
         cmd_req.custom_args = Some("-F --list-formats".to_string());

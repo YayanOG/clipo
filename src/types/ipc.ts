@@ -42,6 +42,11 @@ export interface MediaFormat {
   formatNote: string | null;
   hasVideo: boolean;
   hasAudio: boolean;
+  language?: string | null;
+  languagePreference?: number | null;
+  audioChannels?: number | null;
+  asr?: number | null;
+  audioTrack?: string | null;
 }
 
 export interface MediaChapter {
@@ -104,6 +109,10 @@ export interface EnqueueRequest {
   duration: number | null;
   mode: DownloadMode;
   formatSelector: string | null;
+  videoFormatId?: string | null;
+  audioFormatIds?: string[];
+  audioMultistreams?: boolean;
+  recodeAudioForCompat?: boolean;
   container: string | null;
   audioBitrate: string | null;
   outputDir: string | null;
@@ -112,6 +121,8 @@ export interface EnqueueRequest {
   embedThumbnail: boolean;
   embedChapters: boolean;
   writeSubs: boolean;
+  writeAutoSubs?: boolean;
+  subFormat?: string | null;
   subLangs: string | null;
   embedSubs: boolean;
   sponsorblockRemove: string | null;
@@ -222,8 +233,31 @@ export interface AppSettings {
   embedThumbnail: boolean;
   embedChapters: boolean;
   useAria2c: boolean;
+  useCookies: boolean;
   cookiesFile: string | null;
   cookiesFromBrowser: string | null;
   sponsorblockDefault: string | null;
   clipboardAutoDetect: boolean;
+}
+
+export interface CookieProfileInfo {
+  name: string;
+  filePath: string;
+  domains: string[];
+  cookieCount: number;
+  updatedAt: string;
+  active: boolean;
+  source: string;
+}
+
+export interface CookieBrowserStatus {
+  open: boolean;
+  currentUrl: string | null;
+  profileDir: string;
+}
+
+export interface CookieTestResult {
+  ok: boolean;
+  profileName: string;
+  message: string;
 }

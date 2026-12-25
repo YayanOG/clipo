@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type {
+  AppLanguage,
   AppSettings,
   CommandTemplate,
   DownloadMode,
@@ -9,10 +10,14 @@ import type {
 import type { Translations } from "../i18n/translations";
 import { pickDirectory, previewCommand } from "../services/tauri";
 import {
+  checkContainerCompatibility,
+  formatBytes,
   formatDuration,
+  getAudioLanguageLabel,
   getFormatSize,
   getResolutionLabel,
-  formatBytes,
+  hasDistinctAudioLanguages,
+  pickBestStreamPerLanguage,
   shortCodec,
   sortAudioFormats,
   sortVideoFormats,
@@ -28,14 +33,17 @@ interface DownloadConfiguratorProps {
   settings: AppSettings;
   templates: CommandTemplate[];
   hasAria2c: boolean;
+  language: AppLanguage;
   t: Translations;
   onClose: () => void;
   onConfirm: (request: EnqueueRequest) => Promise<void>;
+  onOpenCookiesSettings?: () => void;
 }
 
 const VIDEO_CONTAINERS = ["mp4", "mkv", "webm", "mov"];
 const AUDIO_CONTAINERS = ["mp3", "m4a", "opus", "flac", "wav"];
 const AUDIO_BITRATES = ["320k", "256k", "192k", "128k", "96k"];
+const SUB_FORMATS = ["srt", "vtt", "ass"];
 
 const SPONSORBLOCK_OPTIONS = [
   { id: "sponsor", labelKey: "sbSponsor" as const },
@@ -55,15 +63,22 @@ export function DownloadConfigurator({
   settings,
   templates,
   hasAria2c,
+  language,
   t,
   onClose,
   onConfirm,
+  onOpenCookiesSettings,
 }: DownloadConfiguratorProps) {
   const titleId = useId();
   const [mode, setMode] = useState<DownloadMode>(initialMode);
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
-  const [formatSelector, setFormatSelector] = useState<string>("");
+
+  // Modular Video + Multi-Audio state
+  const [videoFormatId, setVideoFormatId] = useState<string>("");
+  const [audioFormatIds, setAudioFormatIds] = useState<string[]>([]);
+  const [recodeAudioForCompat, setRecodeAudioForCompat] = useState<boolean>(false);
+
   const [container, setContainer] = useState<string>("mp4");
   const [audioBitrate, setAudioBitrate] = useState<string>("192k");
   const [outputDir, setOutputDir] = useState<string>("");
@@ -73,12 +88,19 @@ export function DownloadConfigurator({
   const [trimEnd, setTrimEnd] = useState("");
   const [forceKeyframes, setForceKeyframes] = useState(false);
   const [sponsorCategories, setSponsorCategories] = useState<string[]>([]);
+
+  // Independent subtitle controls
   const [writeSubs, setWriteSubs] = useState(false);
   const [embedSubs, setEmbedSubs] = useState(false);
-  const [subLangs, setSubLangs] = useState("es,en");
+  const [writeAutoSubs, setWriteAutoSubs] = useState(false);
+  const [subFormat, setSubFormat] = useState("srt");
+  const [selectedSubLangs, setSelectedSubLangs] = useState<string[]>([]);
+  const [customSubLangs, setCustomSubLangs] = useState("");
+
   const [embedMetadata, setEmbedMetadata] = useState(true);
   const [embedThumbnail, setEmbedThumbnail] = useState(true);
   const [embedChapters, setEmbedChapters] = useState(true);
+  const [useCookiesForItem, setUseCookiesForItem] = useState(false);
   const [useAria2c, setUseAria2c] = useState(false);
   const [customArgs, setCustomArgs] = useState("");
   const [templateId, setTemplateId] = useState<number | null>(null);
@@ -91,9 +113,15 @@ export function DownloadConfigurator({
   useEffect(() => {
     if (!open || !metadata) return;
     setMode(initialMode);
-    setTitle(metadata.isPlaylist ? metadata.playlistTitle || metadata.title : metadata.title);
+    setTitle(
+      metadata.isPlaylist
+        ? metadata.playlistTitle || metadata.title
+        : metadata.title
+    );
     setAuthor(metadata.uploader || metadata.channel || "");
-    setFormatSelector("");
+    setVideoFormatId("");
+    setAudioFormatIds([]);
+    setRecodeAudioForCompat(false);
     setContainer(
       initialMode === "audio"
         ? settings.defaultAudioContainer || "mp3"
@@ -101,22 +129,34 @@ export function DownloadConfigurator({
     );
     setAudioBitrate("192k");
     setOutputDir(settings.downloadDir || "");
-    setFilenameTemplate(settings.filenameTemplate || "%(title)s.%(ext)s");
+    setFilenameTemplate(settings.filenameTemplate || "%(title)s [%(id)s].%(ext)s");
     setPlaylistItems(initialPlaylistItems);
     setTrimStart("");
     setTrimEnd("");
     setForceKeyframes(false);
     setSponsorCategories(
       settings.sponsorblockDefault
-        ? settings.sponsorblockDefault.split(",").map((s) => s.trim()).filter(Boolean)
+        ? settings.sponsorblockDefault
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
         : []
     );
     setWriteSubs(false);
     setEmbedSubs(false);
-    setSubLangs(settings.language === "es" ? "es,en" : "en,es");
+    setWriteAutoSubs(false);
+    setSubFormat("srt");
+    setSelectedSubLangs([]);
+    setCustomSubLangs("");
     setEmbedMetadata(settings.embedMetadata);
     setEmbedThumbnail(settings.embedThumbnail);
     setEmbedChapters(settings.embedChapters);
+    setUseCookiesForItem(
+      Boolean(
+        settings.useCookies &&
+          (settings.cookiesFile || settings.cookiesFromBrowser)
+      )
+    );
     setUseAria2c(settings.useAria2c && hasAria2c);
     setCustomArgs("");
     setTemplateId(null);
@@ -125,10 +165,12 @@ export function DownloadConfigurator({
 
   const handleModeChange = (next: DownloadMode) => {
     setMode(next);
-    setFormatSelector("");
     if (next === "audio") {
       if (!AUDIO_CONTAINERS.includes(container)) {
         setContainer(settings.defaultAudioContainer || "mp3");
+      }
+      if (audioFormatIds.length > 1) {
+        setAudioFormatIds([audioFormatIds[0]]);
       }
     } else if (next === "video") {
       if (!VIDEO_CONTAINERS.includes(container)) {
@@ -145,22 +187,124 @@ export function DownloadConfigurator({
     () => (metadata ? sortAudioFormats(metadata.formats) : []),
     [metadata]
   );
+  const hasMultipleDubs = useMemo(
+    () => hasDistinctAudioLanguages(audioFormats),
+    [audioFormats]
+  );
 
-  const availableSubLangs = useMemo(() => {
-    if (!metadata || !metadata.subtitles.length) return [];
-    const unique = new Map<string, string>();
-    for (const sub of metadata.subtitles) {
-      if (!unique.has(sub.lang)) {
-        unique.set(sub.lang, sub.name || sub.lang);
-      }
+  const selectedVideoFmt = useMemo(
+    () => videoFormats.find((f) => f.formatId === videoFormatId) ?? null,
+    [videoFormats, videoFormatId]
+  );
+  const selectedAudioFmts = useMemo(
+    () => audioFormats.filter((f) => audioFormatIds.includes(f.formatId)),
+    [audioFormats, audioFormatIds]
+  );
+
+  const compatibility = useMemo(
+    () =>
+      mode === "video"
+        ? checkContainerCompatibility(
+            container,
+            selectedVideoFmt,
+            selectedAudioFmts,
+            embedSubs
+          )
+        : { needsAudioRecode: false, reason: "ok" as const, warnSubsInWebm: false },
+    [mode, container, selectedVideoFmt, selectedAudioFmts, embedSubs]
+  );
+
+  const manualSubs = useMemo(
+    () => (metadata ? metadata.subtitles.filter((s) => !s.isAuto) : []),
+    [metadata]
+  );
+  const autoSubs = useMemo(
+    () => (metadata ? metadata.subtitles.filter((s) => s.isAuto) : []),
+    [metadata]
+  );
+
+  const effectiveSubLangs = useMemo(() => {
+    const manual = customSubLangs
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const merged = Array.from(new Set([...selectedSubLangs, ...manual]));
+    return merged.join(",");
+  }, [selectedSubLangs, customSubLangs]);
+
+  const toggleAudioId = (id: string) => {
+    if (mode === "audio") {
+      setAudioFormatIds((prev) => (prev.includes(id) ? [] : [id]));
+      return;
     }
-    return Array.from(unique.entries()).slice(0, 10);
-  }, [metadata]);
+    setAudioFormatIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSubLang = (lang: string, isAuto: boolean) => {
+    setSelectedSubLangs((prev) => {
+      const next = prev.includes(lang)
+        ? prev.filter((x) => x !== lang)
+        : [...prev, lang];
+      if (!prev.includes(lang) && isAuto) {
+        setWriteAutoSubs(true);
+      }
+      if (next.length > 0 && !writeSubs && !embedSubs) {
+        setEmbedSubs(true);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllSubs = () => {
+    if (!metadata) return;
+    const all = Array.from(new Set(metadata.subtitles.map((s) => s.lang)));
+    setSelectedSubLangs(all);
+    if (autoSubs.length > 0) setWriteAutoSubs(true);
+    if (!writeSubs && !embedSubs) setEmbedSubs(true);
+  };
+
+  const handleSelectManualSubs = () => {
+    const all = Array.from(new Set(manualSubs.map((s) => s.lang)));
+    setSelectedSubLangs(all);
+    setWriteAutoSubs(false);
+    if (all.length > 0 && !writeSubs && !embedSubs) setEmbedSubs(true);
+  };
+
+  const handleClearSubs = () => {
+    setSelectedSubLangs([]);
+    setCustomSubLangs("");
+  };
+
+  const computedFormatSelector = useMemo<string | null>(() => {
+    if (mode === "command") return null;
+    if (mode === "audio") {
+      return audioFormatIds.length > 0 ? audioFormatIds[0] : null;
+    }
+    if (videoFormatId && audioFormatIds.length > 0) {
+      return `${videoFormatId}+${audioFormatIds.join("+")}`;
+    }
+    if (videoFormatId) {
+      return `${videoFormatId}+bestaudio/${videoFormatId}/best`;
+    }
+    if (audioFormatIds.length > 0) {
+      return `bestvideo+${audioFormatIds.join("+")}`;
+    }
+    return null;
+  }, [mode, videoFormatId, audioFormatIds]);
 
   const buildRequest = useMemo<EnqueueRequest | null>(() => {
     if (!metadata) return null;
     const hasTrim = Boolean(trimStart.trim() || trimEnd.trim());
     const sb = sponsorCategories.length > 0 ? sponsorCategories.join(",") : null;
+    const subsActive = writeSubs || embedSubs || writeAutoSubs;
+    const hasAutoSelected = selectedSubLangs.some((lang) =>
+      autoSubs.some((s) => s.lang === lang) &&
+      !manualSubs.some((s) => s.lang === lang)
+    );
+    const effectiveWriteAutoSubs = subsActive && (writeAutoSubs || hasAutoSelected);
+
     return {
       url: metadata.webpageUrl || metadata.url,
       title: title.trim() || metadata.title,
@@ -168,7 +312,14 @@ export function DownloadConfigurator({
       thumbnail: metadata.thumbnail,
       duration: metadata.duration,
       mode,
-      formatSelector: formatSelector.trim() || null,
+      formatSelector: computedFormatSelector,
+      videoFormatId: mode === "video" && videoFormatId ? videoFormatId : null,
+      audioFormatIds: mode === "command" ? [] : audioFormatIds,
+      audioMultistreams: mode === "video" && audioFormatIds.length > 1,
+      recodeAudioForCompat:
+        mode === "video" &&
+        (container === "mp4" || container === "mov") &&
+        recodeAudioForCompat,
       container: mode === "command" ? null : container,
       audioBitrate: mode === "audio" ? audioBitrate : null,
       outputDir: outputDir.trim() || null,
@@ -177,8 +328,10 @@ export function DownloadConfigurator({
       embedThumbnail,
       embedChapters,
       writeSubs,
-      subLangs: writeSubs ? subLangs.trim() || null : null,
-      embedSubs: writeSubs && embedSubs,
+      writeAutoSubs: effectiveWriteAutoSubs,
+      subFormat: writeSubs ? subFormat : null,
+      subLangs: subsActive ? effectiveSubLangs || null : null,
+      embedSubs,
       sponsorblockRemove: sb,
       trim: hasTrim
         ? {
@@ -187,8 +340,8 @@ export function DownloadConfigurator({
             forceKeyframes,
           }
         : null,
-      cookiesFile: settings.cookiesFile,
-      cookiesFromBrowser: settings.cookiesFromBrowser,
+      cookiesFile: useCookiesForItem ? settings.cookiesFile : null,
+      cookiesFromBrowser: useCookiesForItem ? settings.cookiesFromBrowser : null,
       useAria2c,
       customArgs: customArgs.trim() || null,
       templateId,
@@ -199,7 +352,10 @@ export function DownloadConfigurator({
     title,
     author,
     mode,
-    formatSelector,
+    computedFormatSelector,
+    videoFormatId,
+    audioFormatIds,
+    recodeAudioForCompat,
     container,
     audioBitrate,
     outputDir,
@@ -208,12 +364,18 @@ export function DownloadConfigurator({
     embedThumbnail,
     embedChapters,
     writeSubs,
-    subLangs,
+    writeAutoSubs,
+    subFormat,
+    selectedSubLangs,
+    autoSubs,
+    manualSubs,
+    effectiveSubLangs,
     embedSubs,
     sponsorCategories,
     trimStart,
     trimEnd,
     forceKeyframes,
+    useCookiesForItem,
     settings.cookiesFile,
     settings.cookiesFromBrowser,
     useAria2c,
@@ -238,7 +400,7 @@ export function DownloadConfigurator({
         .finally(() => {
           if (!cancelled) setPreviewLoading(false);
         });
-    }, 180);
+    }, 160);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -305,7 +467,9 @@ export function DownloadConfigurator({
   if (!metadata) return null;
 
   const durationText = metadata.durationString || formatDuration(metadata.duration);
-  const formatsToShow = mode === "video" ? videoFormats : mode === "audio" ? audioFormats : [];
+  const hasAnyCookieSource = Boolean(
+    settings.cookiesFile || settings.cookiesFromBrowser
+  );
 
   return (
     <ModalDialog
@@ -313,7 +477,7 @@ export function DownloadConfigurator({
       onClose={onClose}
       ariaLabelledBy={titleId}
       variant="sheet"
-      panelClassName="bg-surface-container-low text-on-surface rounded-t-[28px] sm:rounded-[28px] shadow-2xl border border-outline-variant/60 flex flex-col max-h-[92dvh] sm:max-h-[calc(100dvh-40px)] lg:max-h-[min(860px,calc(100dvh-48px))] overflow-hidden"
+      panelClassName="bg-surface-container-low text-on-surface rounded-t-[28px] sm:rounded-[28px] shadow-2xl border border-outline-variant/60 flex flex-col max-h-[92dvh] sm:max-h-[calc(100dvh-40px)] lg:max-h-[min(900px,calc(100dvh-40px))] overflow-hidden"
     >
       {/* Mobile drag-handle pill */}
       <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
@@ -341,9 +505,9 @@ export function DownloadConfigurator({
       </div>
 
       {/* Body: stacks on mobile/tablet, 2-column split on desktop (>=1024px) */}
-      <div className="flex-1 overflow-y-auto lg:overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
-        {/* LEFT COLUMN: Thumbnail, Metadata, Playlist Items, Trim, SponsorBlock, Subtitles, Output */}
-        <div className="p-5 sm:p-6 space-y-5 lg:overflow-y-auto lg:border-r lg:border-outline-variant/50">
+      <div className="flex-1 overflow-y-auto lg:overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)]">
+        {/* LEFT COLUMN */}
+        <div className="p-5 sm:p-6 space-y-4 lg:overflow-y-auto lg:border-r lg:border-outline-variant/50">
           {/* 16:9 Media preview */}
           <div className="relative rounded-2xl overflow-hidden bg-surface-container-highest border border-outline-variant/40">
             {metadata.thumbnail ? (
@@ -354,7 +518,10 @@ export function DownloadConfigurator({
               />
             ) : (
               <div className="media-thumb flex items-center justify-center text-on-surface-variant">
-                <Icon name={metadata.isPlaylist ? "playlist_play" : "movie"} size={44} />
+                <Icon
+                  name={metadata.isPlaylist ? "playlist_play" : "movie"}
+                  size={44}
+                />
               </div>
             )}
             <div className="absolute inset-x-0 bottom-0 p-2.5 flex items-center justify-between gap-2 bg-gradient-to-t from-black/75 via-black/30 to-transparent">
@@ -366,7 +533,8 @@ export function DownloadConfigurator({
                 )}
                 {metadata.isPlaylist && (
                   <span className="px-2 py-0.5 rounded-md bg-primary text-on-primary text-[11px] font-semibold">
-                    {t.common.playlist} ({metadata.playlistCount ?? metadata.entries.length})
+                    {t.common.playlist} (
+                    {metadata.playlistCount ?? metadata.entries.length})
                   </span>
                 )}
               </div>
@@ -378,7 +546,7 @@ export function DownloadConfigurator({
             </div>
           </div>
 
-          {/* Source URL pill bar (1:1 bottom_sheet_link equivalent) */}
+          {/* Source URL pill */}
           <div className="flex items-center gap-2 h-10 pl-3.5 pr-1.5 rounded-full bg-surface-container border border-outline-variant/50">
             <Icon name="link" size={16} className="text-primary shrink-0" />
             <span className="flex-1 min-w-0 text-xs font-mono text-on-surface-variant truncate">
@@ -395,8 +563,45 @@ export function DownloadConfigurator({
             </button>
           </div>
 
+          {/* Quick Cookies status pill */}
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-surface-container border border-outline-variant/50">
+            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer select-none min-w-0">
+              <input
+                type="checkbox"
+                checked={useCookiesForItem}
+                disabled={!hasAnyCookieSource}
+                onChange={(e) => setUseCookiesForItem(e.target.checked)}
+                className="w-4 h-4 rounded"
+              />
+              <Icon
+                name="cookie"
+                size={16}
+                className={
+                  useCookiesForItem ? "text-primary" : "text-on-surface-variant"
+                }
+              />
+              <span className="truncate">
+                {useCookiesForItem
+                  ? t.configurator.cookiesActiveChip
+                  : t.configurator.cookiesOffChip}
+              </span>
+            </label>
+            {onOpenCookiesSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenCookiesSettings();
+                }}
+                className="h-7 px-2.5 rounded-full bg-surface-container-highest hover:bg-secondary-container text-[11px] font-semibold shrink-0"
+              >
+                {t.configurator.manageCookies}
+              </button>
+            )}
+          </div>
+
           {/* Editable Title & Author */}
-          <div className="grid grid-cols-1 gap-3">
+          <div className="grid grid-cols-1 gap-2.5">
             <label className="block">
               <span className="block text-xs font-semibold text-on-surface-variant mb-1">
                 {t.configurator.titleLabel}
@@ -421,11 +626,14 @@ export function DownloadConfigurator({
             </label>
           </div>
 
-          {/* Playlist items selector */}
           {metadata.isPlaylist && (
             <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/50 space-y-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
-                <Icon name="playlist_add_check" size={18} className="text-primary" />
+                <Icon
+                  name="playlist_add_check"
+                  size={18}
+                  className="text-primary"
+                />
                 <span>{t.configurator.playlistItems}</span>
               </div>
               <input
@@ -441,7 +649,7 @@ export function DownloadConfigurator({
             </div>
           )}
 
-          {/* Collapsible Advanced toggle on mobile */}
+          {/* Mobile Advanced Toggle */}
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
@@ -451,10 +659,149 @@ export function DownloadConfigurator({
               <Icon name="tune" size={18} className="text-primary" />
               <span>{t.configurator.outputOptions}</span>
             </span>
-            <Icon name={showAdvanced ? "expand_less" : "expand_more"} size={20} />
+            <Icon
+              name={showAdvanced ? "expand_less" : "expand_more"}
+              size={20}
+            />
           </button>
 
-          <div className={`${showAdvanced ? "space-y-4" : "hidden lg:block lg:space-y-4"}`}>
+          <div
+            className={`${
+              showAdvanced ? "space-y-4" : "hidden lg:block lg:space-y-4"
+            }`}
+          >
+            {/* Subtitles: independent Embed vs Save External */}
+            <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/50 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Icon name="subtitles" size={18} className="text-primary" />
+                  <span>{t.configurator.subtitles}</span>
+                </div>
+                {metadata.subtitles.length > 0 && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllSubs}
+                      className="px-2 py-0.5 rounded-lg bg-surface-container-highest hover:bg-secondary-container text-[10px] font-semibold"
+                    >
+                      {t.configurator.subSelectAll}
+                    </button>
+                    {manualSubs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleSelectManualSubs}
+                        className="px-2 py-0.5 rounded-lg bg-surface-container-highest hover:bg-secondary-container text-[10px] font-semibold"
+                      >
+                        {t.configurator.subSelectManual}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleClearSubs}
+                      className="px-2 py-0.5 rounded-lg bg-surface-container-highest hover:bg-secondary-container text-[10px] font-semibold"
+                    >
+                      {t.configurator.subSelectNone}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={embedSubs}
+                    onChange={(e) => setEmbedSubs(e.target.checked)}
+                    className="w-4 h-4 rounded"
+                  />
+                  <span>{t.configurator.embedSubs}</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={writeSubs}
+                    onChange={(e) => setWriteSubs(e.target.checked)}
+                    className="w-4 h-4 rounded"
+                  />
+                  <span>{t.configurator.writeSubs}</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={writeAutoSubs}
+                    onChange={(e) => setWriteAutoSubs(e.target.checked)}
+                    className="w-4 h-4 rounded"
+                  />
+                  <span>{t.configurator.writeAutoSubs}</span>
+                </label>
+                {writeSubs && (
+                  <label className="flex items-center gap-2 text-xs text-on-surface-variant">
+                    <span className="shrink-0">{t.configurator.subFormat}:</span>
+                    <select
+                      value={subFormat}
+                      onChange={(e) => setSubFormat(e.target.value)}
+                      className="h-7 px-2 rounded-lg bg-surface-container-low border border-outline-variant/60 text-xs font-mono uppercase"
+                    >
+                      {SUB_FORMATS.map((sf) => (
+                        <option key={sf} value={sf}>
+                          {sf.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              {compatibility.warnSubsInWebm && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-tertiary-container/70 text-on-tertiary-container text-[11px]">
+                  {t.configurator.subWebmWarning}
+                </div>
+              )}
+
+              {metadata.subtitles.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-0.5">
+                  {[...manualSubs, ...autoSubs].map((sub) => {
+                    const key = `${sub.lang}-${sub.isAuto ? "a" : "m"}`;
+                    const active = selectedSubLangs.includes(sub.lang);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => toggleSubLang(sub.lang, sub.isAuto)}
+                        title={sub.name}
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                          active
+                            ? "bg-primary-container text-on-primary-container border-primary/50"
+                            : "bg-surface-container-low text-on-surface-variant border-outline-variant/50 hover:text-on-surface"
+                        }`}
+                      >
+                        <span className="font-mono font-bold">{sub.lang}</span>
+                        <span className="text-[9px] uppercase opacity-75">
+                          {sub.isAuto
+                            ? t.configurator.subAutoBadge
+                            : t.configurator.subManualBadge}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-on-surface-variant">
+                  {t.configurator.subNoTracks}
+                </p>
+              )}
+
+              {(embedSubs || writeSubs || writeAutoSubs) && (
+                <input
+                  type="text"
+                  value={customSubLangs}
+                  onChange={(e) => setCustomSubLangs(e.target.value)}
+                  placeholder={t.configurator.subLangsPlaceholder}
+                  className="w-full h-8 px-3 rounded-xl bg-surface-container-low border border-outline-variant/60 text-xs font-mono text-on-surface focus:border-primary focus:outline-none"
+                />
+              )}
+            </div>
+
             {/* Trim Range */}
             <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/50 space-y-2.5">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -525,71 +872,6 @@ export function DownloadConfigurator({
               </div>
             </div>
 
-            {/* Subtitles */}
-            <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/50 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Icon name="subtitles" size={18} className="text-primary" />
-                  <span>{t.configurator.subtitles}</span>
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={writeSubs}
-                    onChange={(e) => setWriteSubs(e.target.checked)}
-                    className="w-4 h-4 rounded"
-                  />
-                  <span>{t.configurator.writeSubs}</span>
-                </label>
-              </div>
-              {writeSubs && (
-                <div className="space-y-2 pt-1">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={subLangs}
-                      onChange={(e) => setSubLangs(e.target.value)}
-                      placeholder={t.configurator.subLangsPlaceholder}
-                      className="h-9 px-3 rounded-xl bg-surface-container-low border border-outline-variant/60 text-xs font-mono text-on-surface focus:border-primary focus:outline-none"
-                    />
-                    <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={embedSubs}
-                        onChange={(e) => setEmbedSubs(e.target.checked)}
-                        className="w-4 h-4 rounded"
-                      />
-                      <span>{t.configurator.embedSubs}</span>
-                    </label>
-                  </div>
-                  {availableSubLangs.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {availableSubLangs.map(([lang, label]) => (
-                        <button
-                          key={lang}
-                          type="button"
-                          onClick={() => {
-                            const list = subLangs
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            const next = list.includes(lang)
-                              ? list.filter((x) => x !== lang)
-                              : [...list, lang];
-                            setSubLangs(next.join(","));
-                          }}
-                          className="px-2 py-0.5 rounded-lg bg-surface-container-high text-[11px] font-medium text-on-surface-variant hover:text-on-surface transition-colors"
-                          title={label}
-                        >
-                          {lang}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
             {/* Output folder & Embed toggles */}
             <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/50 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -642,7 +924,9 @@ export function DownloadConfigurator({
                 </label>
                 <label
                   className={`flex items-center gap-2 text-xs cursor-pointer select-none ${
-                    hasAria2c ? "text-on-surface-variant" : "text-on-surface-variant/50"
+                    hasAria2c
+                      ? "text-on-surface-variant"
+                      : "text-on-surface-variant/50"
                   }`}
                 >
                   <input
@@ -659,10 +943,10 @@ export function DownloadConfigurator({
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Segmented Tabs, Format Cards, Container/Bitrate, Templates, Live CLI Preview */}
+        {/* RIGHT COLUMN: Modular Video + Multi-Audio + Container + Preview */}
         <div className="flex flex-col min-h-0 lg:overflow-hidden">
           <div className="p-5 sm:p-6 space-y-5 flex-1 lg:overflow-y-auto">
-            {/* Material 3 Segmented Tabs: Audio / Video / Command */}
+            {/* Segmented Mode Tabs */}
             <div
               className="grid grid-cols-3 rounded-full bg-surface-container-high p-1 border border-outline-variant/60"
               role="tablist"
@@ -695,7 +979,7 @@ export function DownloadConfigurator({
               })}
             </div>
 
-            {/* Container & Bitrate controls */}
+            {/* Container & Bitrate */}
             {mode !== "command" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -703,23 +987,25 @@ export function DownloadConfigurator({
                     {t.configurator.container}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {(mode === "video" ? VIDEO_CONTAINERS : AUDIO_CONTAINERS).map((c) => {
-                      const active = container === c;
-                      return (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setContainer(c)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold uppercase border transition-colors ${
-                            active
-                              ? "bg-secondary-container text-on-secondary-container border-primary/40"
-                              : "bg-surface-container text-on-surface-variant border-outline-variant/60 hover:text-on-surface"
-                          }`}
-                        >
-                          {c}
-                        </button>
-                      );
-                    })}
+                    {(mode === "video" ? VIDEO_CONTAINERS : AUDIO_CONTAINERS).map(
+                      (c) => {
+                        const active = container === c;
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setContainer(c)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold uppercase border transition-colors ${
+                              active
+                                ? "bg-secondary-container text-on-secondary-container border-primary/40"
+                                : "bg-surface-container text-on-surface-variant border-outline-variant/60 hover:text-on-surface"
+                            }`}
+                          >
+                            {c}
+                          </button>
+                        );
+                      }
+                    )}
                   </div>
                 </div>
 
@@ -752,83 +1038,100 @@ export function DownloadConfigurator({
               </div>
             )}
 
-            {/* Format card grid */}
-            {mode !== "command" && (
-              <div className="space-y-2.5">
+            {/* Compatibility warning when pairing VP9/Opus/Vorbis with MP4/MOV */}
+            {mode === "video" &&
+              (compatibility.needsAudioRecode ||
+                compatibility.reason === "vp9_in_mp4") && (
+                <div className="p-3.5 rounded-2xl bg-tertiary-container/65 border border-tertiary/35 text-on-tertiary-container space-y-2">
+                  <div className="flex items-start gap-2 text-xs font-semibold">
+                    <Icon name="warning" size={16} className="shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div>{t.configurator.compatMp4OpusTitle}</div>
+                      <p className="font-normal opacity-90">
+                        {compatibility.needsAudioRecode
+                          ? t.configurator.compatMp4OpusDesc
+                          : t.configurator.compatVp9Mp4Desc}
+                      </p>
+                    </div>
+                  </div>
+                  {compatibility.needsAudioRecode && (
+                    <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer select-none pl-6">
+                      <input
+                        type="checkbox"
+                        checked={recodeAudioForCompat}
+                        onChange={(e) =>
+                          setRecodeAudioForCompat(e.target.checked)
+                        }
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>{t.configurator.compatRecodeAudioLabel}</span>
+                    </label>
+                  )}
+                </div>
+              )}
+
+            {/* VIDEO STREAM PICKER (Video tab) */}
+            {mode === "video" && (
+              <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">
-                    {t.configurator.availableFormats}
+                  <span className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant flex items-center gap-1.5">
+                    <Icon name="videocam" size={15} className="text-primary" />
+                    {t.configurator.videoStreamSection}
                   </span>
                   <span className="text-[11px] font-medium text-on-surface-variant">
-                    {formatsToShow.length}
+                    {videoFormats.length}
                   </span>
                 </div>
 
-                {/* Automatic Best card */}
                 <button
                   type="button"
-                  onClick={() => setFormatSelector("")}
-                  className={`w-full text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
-                    formatSelector === ""
+                  onClick={() => setVideoFormatId("")}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                    videoFormatId === ""
                       ? "bg-primary-container/70 border-primary text-on-primary-container ring-1 ring-primary/40"
                       : "bg-surface-container border-outline-variant/60 hover:bg-surface-container-high text-on-surface"
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                        formatSelector === ""
-                          ? "bg-primary text-on-primary"
-                          : "bg-surface-container-highest text-on-surface-variant"
-                      }`}
-                    >
-                      <Icon name="auto_awesome" filled={formatSelector === ""} size={20} />
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-bold truncate">
+                      {t.configurator.bestQuality}
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">
-                        {t.configurator.bestQuality}
-                      </div>
-                      <div className="text-xs opacity-80 truncate">
-                        {mode === "video"
-                          ? t.configurator.bestQualityVideoDesc
-                          : t.configurator.bestQualityAudioDesc}
-                      </div>
+                    <div className="text-[11px] opacity-80 truncate">
+                      {t.configurator.bestQualityVideoDesc}
                     </div>
                   </div>
                   <Icon
-                    name={formatSelector === "" ? "check_circle" : "radio_button_unchecked"}
-                    filled={formatSelector === ""}
-                    size={20}
+                    name={
+                      videoFormatId === ""
+                        ? "check_circle"
+                        : "radio_button_unchecked"
+                    }
+                    filled={videoFormatId === ""}
+                    size={19}
                     className="shrink-0"
                   />
                 </button>
 
-                {formatsToShow.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[260px] overflow-y-auto pr-0.5">
-                    {formatsToShow.slice(0, 24).map((f) => {
-                      const selector =
-                        mode === "video" && !f.hasAudio
-                          ? `${f.formatId}+bestaudio/best`
-                          : f.formatId;
-                      const selected = formatSelector === selector;
+                {videoFormats.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[200px] overflow-y-auto pr-0.5">
+                    {videoFormats.slice(0, 30).map((f) => {
+                      const selected = videoFormatId === f.formatId;
                       const size = getFormatSize(f);
-                      const codec = shortCodec(mode === "video" ? f.vcodec : f.acodec);
+                      const codec = shortCodec(f.vcodec);
                       return (
                         <button
                           key={f.formatId}
                           type="button"
-                          onClick={() => setFormatSelector(selector)}
-                          className={`text-left p-3 rounded-2xl border transition-all flex flex-col gap-1.5 ${
+                          onClick={() => setVideoFormatId(f.formatId)}
+                          className={`text-left p-2.5 rounded-2xl border transition-all flex flex-col gap-1 ${
                             selected
                               ? "bg-primary-container/70 border-primary text-on-primary-container ring-1 ring-primary/40"
                               : "bg-surface-container border-outline-variant/50 hover:bg-surface-container-high text-on-surface"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-bold truncate">
-                              {mode === "video"
-                                ? getResolutionLabel(f)
-                                : `${Math.round(f.abr ?? f.tbr ?? 0) || "?"} kbps`}
+                            <span className="text-xs sm:text-sm font-bold truncate">
+                              {getResolutionLabel(f)}
                             </span>
                             <span className="text-[11px] font-mono font-semibold opacity-75">
                               {formatBytes(size)}
@@ -843,7 +1146,7 @@ export function DownloadConfigurator({
                                 {codec}
                               </span>
                             )}
-                            {f.fps && f.fps >= 30 && mode === "video" && (
+                            {f.fps && f.fps >= 24 && (
                               <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/90 text-on-surface-variant text-[10px] font-semibold">
                                 {Math.round(f.fps)} FPS
                               </span>
@@ -851,6 +1154,137 @@ export function DownloadConfigurator({
                             <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/60 text-on-surface-variant text-[10px] font-mono">
                               #{f.formatId}
                             </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* SIMULTANEOUS AUDIO / MULTI-DUB PICKER (Video & Audio tabs) */}
+            {mode !== "command" && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant flex items-center gap-1.5">
+                      <Icon name="music_note" size={15} className="text-primary" />
+                      {t.configurator.audioStreamSection}
+                    </span>
+                    {mode === "video" && audioFormatIds.length > 1 && (
+                      <span className="px-2 py-0.5 rounded-full bg-primary text-on-primary text-[10px] font-bold">
+                        {t.configurator.audioMultiBadge}: {audioFormatIds.length}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {mode === "video" && hasMultipleDubs && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAudioFormatIds(
+                            pickBestStreamPerLanguage(audioFormats)
+                          )
+                        }
+                        className="px-2 py-0.5 rounded-lg bg-secondary-container text-on-secondary-container text-[10px] font-bold"
+                      >
+                        {t.configurator.audioAllDubs}
+                      </button>
+                    )}
+                    {audioFormatIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAudioFormatIds([])}
+                        className="px-2 py-0.5 rounded-lg bg-surface-container-highest text-[10px] font-semibold"
+                      >
+                        {t.configurator.audioClearSelection}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Auto best audio option */}
+                <button
+                  type="button"
+                  onClick={() => setAudioFormatIds([])}
+                  className={`w-full text-left px-3.5 py-2 rounded-2xl border transition-all flex items-center justify-between gap-2 ${
+                    audioFormatIds.length === 0
+                      ? "bg-secondary-container/75 border-primary/60 text-on-secondary-container"
+                      : "bg-surface-container border-outline-variant/50 text-on-surface-variant hover:text-on-surface"
+                  }`}
+                >
+                  <span className="text-xs font-bold">
+                    {t.configurator.audioAutoBest}
+                  </span>
+                  <Icon
+                    name={
+                      audioFormatIds.length === 0
+                        ? "check_circle"
+                        : "radio_button_unchecked"
+                    }
+                    filled={audioFormatIds.length === 0}
+                    size={18}
+                  />
+                </button>
+
+                {audioFormats.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-0.5">
+                    {audioFormats.slice(0, 40).map((f) => {
+                      const selected = audioFormatIds.includes(f.formatId);
+                      const size = getFormatSize(f);
+                      const codec = shortCodec(f.acodec);
+                      const langLabel = getAudioLanguageLabel(f, language);
+                      return (
+                        <button
+                          key={f.formatId}
+                          type="button"
+                          onClick={() => toggleAudioId(f.formatId)}
+                          className={`text-left p-2.5 rounded-2xl border transition-all flex items-start gap-2.5 ${
+                            selected
+                              ? "bg-primary-container/70 border-primary text-on-primary-container ring-1 ring-primary/40"
+                              : "bg-surface-container border-outline-variant/50 hover:bg-surface-container-high text-on-surface"
+                          }`}
+                        >
+                          <Icon
+                            name={
+                              mode === "video"
+                                ? selected
+                                  ? "check_box"
+                                  : "check_box_outline_blank"
+                                : selected
+                                ? "radio_button_checked"
+                                : "radio_button_unchecked"
+                            }
+                            filled={selected}
+                            size={18}
+                            className="shrink-0 mt-0.5"
+                          />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold truncate">
+                                {Math.round(f.abr ?? f.tbr ?? 0) || "?"} kbps
+                              </span>
+                              <span className="text-[10px] font-mono opacity-75">
+                                {formatBytes(size)}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/90 text-on-surface text-[10px] font-bold uppercase">
+                                {f.ext}
+                              </span>
+                              {codec && (
+                                <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/90 text-on-surface-variant text-[10px] font-semibold">
+                                  {codec}
+                                </span>
+                              )}
+                              <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/80 text-on-surface-variant text-[10px] font-medium truncate max-w-[120px]">
+                                {langLabel}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/60 text-on-surface-variant text-[10px] font-mono">
+                                #{f.formatId}
+                              </span>
+                            </div>
                           </div>
                         </button>
                       );
@@ -947,7 +1381,10 @@ export function DownloadConfigurator({
               disabled={submitting}
               className="h-11 px-6 rounded-full bg-primary text-on-primary text-sm font-bold shadow-sm hover:brightness-105 active:scale-[0.98] disabled:opacity-60 transition-all inline-flex items-center gap-2"
             >
-              <Icon name={submitting ? "hourglass_top" : "download"} size={20} />
+              <Icon
+                name={submitting ? "hourglass_top" : "download"}
+                size={20}
+              />
               <span>
                 {metadata.isPlaylist
                   ? t.configurator.downloadAllMode

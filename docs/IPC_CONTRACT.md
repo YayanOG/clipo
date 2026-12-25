@@ -63,6 +63,11 @@ export interface MediaFormat {
   formatNote: string | null;
   hasVideo: boolean;
   hasAudio: boolean;
+  language?: string | null;
+  languagePreference?: number | null;
+  audioChannels?: number | null;
+  asr?: number | null;
+  audioTrack?: string | null;
 }
 
 export interface MediaChapter {
@@ -128,6 +133,10 @@ export interface EnqueueRequest {
   duration: number | null;
   mode: DownloadMode;
   formatSelector: string | null;
+  videoFormatId?: string | null;
+  audioFormatIds?: string[];
+  audioMultistreams?: boolean;
+  recodeAudioForCompat?: boolean;
   container: string | null;
   audioBitrate: string | null;
   outputDir: string | null;
@@ -136,6 +145,8 @@ export interface EnqueueRequest {
   embedThumbnail: boolean;
   embedChapters: boolean;
   writeSubs: boolean;
+  writeAutoSubs?: boolean;
+  subFormat?: string | null;
   subLangs: string | null;
   embedSubs: boolean;
   sponsorblockRemove: string | null; // e.g. "sponsor,intro,outro"
@@ -247,10 +258,33 @@ export interface AppSettings {
   embedThumbnail: boolean;
   embedChapters: boolean;
   useAria2c: boolean;
+  useCookies: boolean;
   cookiesFile: string | null;
   cookiesFromBrowser: string | null;
   sponsorblockDefault: string | null;
   clipboardAutoDetect: boolean;
+}
+
+export interface CookieProfileInfo {
+  name: string;
+  filePath: string;
+  domains: string[];
+  cookieCount: number;
+  updatedAt: string;
+  active: boolean;
+  source: string;
+}
+
+export interface CookieBrowserStatus {
+  open: boolean;
+  currentUrl: string | null;
+  profileDir: string;
+}
+
+export interface CookieTestResult {
+  ok: boolean;
+  profileName: string;
+  message: string;
 }
 ```
 
@@ -348,6 +382,16 @@ Re-export all models from `pub mod models;` via `pub use models::*;`.
 | `get_settings` | `{}` | `AppSettings` |
 | `update_settings` | `{ settings: AppSettings }` | `AppSettings` |
 | `open_path_in_explorer` | `{ path: string, revealInFolder: boolean }` | `void` |
+| `open_cookie_browser` | `{ url: string }` | `CookieBrowserStatus` |
+| `get_cookie_browser_status` | `{}` | `CookieBrowserStatus` |
+| `close_cookie_browser` | `{}` | `void` |
+| `extract_cookie_browser_session` | `{ profileName: string, closeAfter: boolean, activate: boolean }` | `CookieProfileInfo` |
+| `list_cookie_profiles` | `{}` | `CookieProfileInfo[]` |
+| `import_cookie_profile` | `{ sourcePath: string, profileName?: string \| null, activate: boolean }` | `CookieProfileInfo` |
+| `delete_cookie_profile` | `{ profileName: string }` | `void` |
+| `activate_cookie_profile` | `{ profileName: string \| null }` | `AppSettings` |
+| `test_cookie_profile` | `{ profileName: string, testUrl?: string \| null }` | `CookieTestResult` |
+| `clear_cookie_browser_session` | `{}` | `void` |
 
 ---
 

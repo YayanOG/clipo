@@ -118,10 +118,129 @@ export function sortAudioFormats(formats: MediaFormat[]): MediaFormat[] {
     .filter((f) => f.hasAudio && !f.hasVideo)
     .slice()
     .sort((a, b) => {
+      const langA = (a.language ?? "").toLowerCase();
+      const langB = (b.language ?? "").toLowerCase();
+      if (langA !== langB) {
+        if (!langA) return 1;
+        if (!langB) return -1;
+        return langA.localeCompare(langB);
+      }
       const brDiff = (b.abr ?? b.tbr ?? 0) - (a.abr ?? a.tbr ?? 0);
       if (brDiff !== 0) return brDiff;
       return (getFormatSize(b) ?? 0) - (getFormatSize(a) ?? 0);
     });
+}
+
+export function getAudioLanguageKey(f: MediaFormat): string {
+  const lang = f.language?.trim();
+  if (lang && lang.toLowerCase() !== "none") {
+    return lang.toLowerCase();
+  }
+  const note = f.formatNote?.trim();
+  if (note) {
+    const cleaned = note
+      .replace(/,?\s*(DRC|low|medium|high|ultralow|tiny)/gi, "")
+      .trim();
+    if (cleaned) return cleaned.toLowerCase();
+  }
+  return "default";
+}
+
+export function getAudioLanguageLabel(f: MediaFormat, lang: AppLanguage): string {
+  const rawLang = f.language?.trim();
+  if (rawLang && rawLang.toLowerCase() !== "none") {
+    try {
+      const dn = new Intl.DisplayNames([lang === "es" ? "es" : "en"], {
+        type: "language",
+      });
+      const display = dn.of(rawLang);
+      if (display) return display;
+    } catch {
+      return rawLang.toUpperCase();
+    }
+    return rawLang.toUpperCase();
+  }
+  const note = f.formatNote?.trim();
+  if (note) return note;
+  return lang === "es" ? "Original" : "Original";
+}
+
+/**
+ * Selects the highest-bitrate stream per detected audio language/dub.
+ * Excludes DRC variants when a non-DRC stream exists for the same language.
+ */
+export function pickBestStreamPerLanguage(audioFormats: MediaFormat[]): string[] {
+  const bestByLang = new Map<string, MediaFormat>();
+  for (const f of audioFormats) {
+    const key = getAudioLanguageKey(f);
+    const current = bestByLang.get(key);
+    if (!current) {
+      bestByLang.set(key, f);
+      continue;
+    }
+    const fIsDrc = f.formatId.toLowerCase().includes("drc");
+    const cIsDrc = current.formatId.toLowerCase().includes("drc");
+    if (cIsDrc && !fIsDrc) {
+      bestByLang.set(key, f);
+      continue;
+    }
+    if (fIsDrc && !cIsDrc) continue;
+    const fBr = f.abr ?? f.tbr ?? 0;
+    const cBr = current.abr ?? current.tbr ?? 0;
+    if (fBr > cBr) {
+      bestByLang.set(key, f);
+    }
+  }
+  return Array.from(bestByLang.values()).map((f) => f.formatId);
+}
+
+export function hasDistinctAudioLanguages(audioFormats: MediaFormat[]): boolean {
+  const keys = new Set(audioFormats.map(getAudioLanguageKey));
+  return keys.size > 1;
+}
+
+export interface ContainerCompatibilityInfo {
+  needsAudioRecode: boolean;
+  reason: "opus_in_mp4" | "vorbis_in_mp4" | "vp9_in_mp4" | "ok";
+  warnSubsInWebm: boolean;
+}
+
+export function checkContainerCompatibility(
+  container: string,
+  videoFormat: MediaFormat | null,
+  selectedAudioFormats: MediaFormat[],
+  embedSubs: boolean
+): ContainerCompatibilityInfo {
+  const cont = container.toLowerCase();
+  const isMp4Like = cont === "mp4" || cont === "mov";
+  const hasOpus = selectedAudioFormats.some((a) =>
+    (a.acodec ?? "").toLowerCase().includes("opus")
+  );
+  const hasVorbis = selectedAudioFormats.some((a) =>
+    (a.acodec ?? "").toLowerCase().includes("vorbis")
+  );
+  const hasVp9 = (videoFormat?.vcodec ?? "").toLowerCase().includes("vp");
+
+  let needsAudioRecode = false;
+  let reason: ContainerCompatibilityInfo["reason"] = "ok";
+
+  if (isMp4Like) {
+    if (hasOpus) {
+      needsAudioRecode = true;
+      reason = "opus_in_mp4";
+    } else if (hasVorbis) {
+      needsAudioRecode = true;
+      reason = "vorbis_in_mp4";
+    } else if (hasVp9) {
+      reason = "vp9_in_mp4";
+    }
+  }
+
+  return {
+    needsAudioRecode,
+    reason,
+    warnSubsInWebm: cont === "webm" && embedSubs,
+  };
 }
 
 export function compressIndicesToRanges(indices: number[]): string {

@@ -74,6 +74,7 @@ const INITIAL_SETTINGS: AppSettings = {
   embedThumbnail: true,
   embedChapters: true,
   useAria2c: false,
+  useCookies: false,
   cookiesFile: null,
   cookiesFromBrowser: null,
   sponsorblockDefault: null,
@@ -210,23 +211,24 @@ export function App() {
     };
   }, [refreshBinaries, refreshQueue, refreshHistory, refreshTemplates]);
 
-  // Subscribe to Tauri live events
+  // Subscribe to Tauri live events (with disposed guard against StrictMode race)
   useEffect(() => {
+    let disposed = false;
     let unlistenQueue: (() => void) | undefined;
     let unlistenBins: (() => void) | undefined;
 
     listenQueueProgress((ev: QueueProgressEvent) => {
+      if (disposed) return;
       setQueueItems((prev) => {
         const idx = prev.findIndex((item) => item.id === ev.id);
         if (idx === -1) {
-          // Refresh full queue when a brand-new item emits
           void refreshQueue();
           return prev;
         }
         const next = prev.slice();
         const existing = next[idx];
         const nextLog = ev.line
-          ? [...existing.logTail.slice(-119), ev.line]
+          ? [...existing.logTail.slice(-159), ev.line]
           : existing.logTail;
         next[idx] = {
           ...existing,
@@ -248,16 +250,20 @@ export function App() {
         void refreshHistory();
       }
     }).then((fn) => {
-      unlistenQueue = fn;
+      if (disposed) fn();
+      else unlistenQueue = fn;
     });
 
     listenBinaryProgress((ev: BinaryInstallProgressEvent) => {
+      if (disposed) return;
       setBinaryProgress(ev);
     }).then((fn) => {
-      unlistenBins = fn;
+      if (disposed) fn();
+      else unlistenBins = fn;
     });
 
     return () => {
+      disposed = true;
       if (unlistenQueue) unlistenQueue();
       if (unlistenBins) unlistenBins();
     };
@@ -324,8 +330,8 @@ export function App() {
       try {
         const data = await extractMetadata(
           cleaned,
-          settings.cookiesFile,
-          settings.cookiesFromBrowser
+          settings.useCookies ? settings.cookiesFile : null,
+          settings.useCookies ? settings.cookiesFromBrowser : null
         );
         setMetadata(data);
         if (openConfiguratorMode) {
@@ -562,8 +568,8 @@ export function App() {
         embedSubs: false,
         sponsorblockRemove: settings.sponsorblockDefault,
         trim: null,
-        cookiesFile: settings.cookiesFile,
-        cookiesFromBrowser: settings.cookiesFromBrowser,
+        cookiesFile: settings.useCookies ? settings.cookiesFile : null,
+        cookiesFromBrowser: settings.useCookies ? settings.cookiesFromBrowser : null,
         useAria2c: settings.useAria2c && hasAria2c,
         customArgs: null,
         templateId: null,
@@ -661,6 +667,18 @@ export function App() {
     [refreshTemplates, showToast, t.templates.deletedToast]
   );
 
+  const handleOpenCookiesSettings = useCallback(() => {
+    setActiveTab("settings");
+    window.setTimeout(() => {
+      const el = document.getElementById("cookies-section");
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 100);
+  }, []);
+
+  const cookiesActive = Boolean(
+    settings.useCookies && (settings.cookiesFile || settings.cookiesFromBrowser)
+  );
+
   return (
     <>
       <NavShell
@@ -669,6 +687,8 @@ export function App() {
         expanded={navExpanded}
         onToggleExpand={() => setNavExpanded((v) => !v)}
         activeQueueCount={activeQueueCount}
+        cookiesActive={cookiesActive}
+        onOpenCookies={handleOpenCookiesSettings}
         language={settings.language}
         onToggleLanguage={handleToggleLanguage}
         themeMode={settings.themeMode}
@@ -753,6 +773,7 @@ export function App() {
             t={t}
             onUpdateSettings={(partial) => void handleUpdateSettings(partial)}
             onInstallBinaries={(targets) => void handleInstallBinaries(targets)}
+            onNotify={showToast}
           />
         )}
       </NavShell>
@@ -766,9 +787,11 @@ export function App() {
         settings={settings}
         templates={templates}
         hasAria2c={hasAria2c}
+        language={settings.language}
         t={t}
         onClose={() => setConfigOpen(false)}
         onConfirm={handleEnqueueRequest}
+        onOpenCookiesSettings={handleOpenCookiesSettings}
       />
 
       {/* Full-window Drag & Drop Overlay */}

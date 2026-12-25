@@ -11,12 +11,60 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{broadcast, mpsc, Notify};
 use uuid::Uuid;
 
-const MAX_LOG_TAIL_LINES: usize = 120;
-const DB_PROGRESS_THROTTLE: Duration = Duration::from_millis(400);
+const MAX_LOG_TAIL_LINES: usize = 160;
+const DB_PROGRESS_THROTTLE: Duration = Duration::from_millis(350);
+
+/// Reads lines from a subprocess pipe splitting on `\n`, `\r`, or `\r\n`.
+/// Prevents deadlocks on progress lines emitted with carriage returns (ffmpeg/aria2c).
+pub async fn read_stream_lines<R: AsyncRead + Unpin>(mut reader: R, tx: mpsc::Sender<String>) {
+    let mut chunk = [0u8; 4096];
+    let mut buf: Vec<u8> = Vec::with_capacity(512);
+    let mut prev_cr = false;
+
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                for &byte in &chunk[..n] {
+                    if byte == b'\r' {
+                        let line = String::from_utf8_lossy(&buf).into_owned();
+                        buf.clear();
+                        prev_cr = true;
+                        if !line.is_empty() && tx.send(line).await.is_err() {
+                            return;
+                        }
+                    } else if byte == b'\n' {
+                        if prev_cr && buf.is_empty() {
+                            prev_cr = false;
+                            continue;
+                        }
+                        prev_cr = false;
+                        let line = String::from_utf8_lossy(&buf).into_owned();
+                        buf.clear();
+                        if !line.is_empty() && tx.send(line).await.is_err() {
+                            return;
+                        }
+                    } else {
+                        prev_cr = false;
+                        buf.push(byte);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if !buf.is_empty() {
+        let line = String::from_utf8_lossy(&buf).into_owned();
+        if !line.is_empty() {
+            let _ = tx.send(line).await;
+        }
+    }
+}
 
 pub struct QueueEngine {
     db: Database,
@@ -397,10 +445,24 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 
     let args = build_ytdlp_args(&req, &engine.binaries, Path::new(&default_output_dir), is_resume);
 
+    let js_info = engine
+        .binaries
+        .detect_js_runtime()
+        .map(|(name, _)| format!(" (JS runtime: {name})"))
+        .unwrap_or_default();
+    let start_line = format!("[clipo] Starting yt-dlp{js_info}...");
+    push_log_tail(&mut item.log_tail, &start_line);
+    item.updated_at = Utc::now().to_rfc3339();
+    let _ = engine.db.upsert_queue_item(&item);
+    engine.emit(&item, Some(start_line));
+
     let mut cmd = tokio::process::Command::new(&ytdlp);
     cmd.args(&args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .kill_on_drop(true);
     configure_tokio_command_no_window(&mut cmd);
 
@@ -422,30 +484,16 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         }
     }
 
-    let (line_tx, mut line_rx) = mpsc::channel::<String>(256);
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(512);
 
     let stdout_handle = child.stdout.take().map(|stdout| {
         let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
-                    break;
-                }
-            }
-        })
+        tokio::spawn(read_stream_lines(stdout, tx))
     });
 
     let stderr_handle = child.stderr.take().map(|stderr| {
         let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
-                    break;
-                }
-            }
-        })
+        tokio::spawn(read_stream_lines(stderr, tx))
     });
 
     drop(line_tx);
@@ -618,5 +666,22 @@ mod tests {
         ));
         let (tx, _) = broadcast::channel(16);
         let _engine = QueueEngine::new(db, binaries, tx);
+    }
+
+    #[tokio::test]
+    async fn read_stream_lines_handles_cr_lf_and_utf8() {
+        let data = b"line1\r\nprogress 50%\rprogress 100%\nfinal line".to_vec();
+        let cursor = std::io::Cursor::new(data);
+        let (tx, mut rx) = mpsc::channel::<String>(16);
+        read_stream_lines(cursor, tx).await;
+
+        let mut lines = Vec::new();
+        while let Some(line) = rx.recv().await {
+            lines.push(line);
+        }
+        assert_eq!(
+            lines,
+            vec!["line1", "progress 50%", "progress 100%", "final line"]
+        );
     }
 }

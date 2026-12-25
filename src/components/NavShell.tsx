@@ -12,6 +12,8 @@ interface NavShellProps {
   expanded: boolean;
   onToggleExpand: () => void;
   activeQueueCount: number;
+  cookiesActive: boolean;
+  onOpenCookies: () => void;
   language: AppLanguage;
   onToggleLanguage: () => void;
   themeMode: ThemeMode;
@@ -47,6 +49,8 @@ export function NavShell({
   expanded,
   onToggleExpand,
   activeQueueCount,
+  cookiesActive,
+  onOpenCookies,
   language,
   onToggleLanguage,
   themeMode,
@@ -91,7 +95,7 @@ export function NavShell({
             className="flex items-center gap-3 rounded-2xl p-1 focus-visible:outline-primary"
             aria-label={t.appName}
           >
-            <ClipoLogo size={34} className="shrink-0 rounded-[10px] shadow-sm" />
+            <ClipoLogo size={34} className="shrink-0" />
             <span
               className={`font-bold text-lg tracking-tight text-on-surface hidden ${
                 expanded ? "lg:inline" : ""
@@ -210,18 +214,33 @@ export function NavShell({
           })}
         </nav>
 
-        {/* Bottom Rail Version Badge */}
+        {/* Bottom Rail Version Badge + Quick Cookies shortcut */}
         <div
-          className={`p-3 flex items-center border-t border-outline-variant/40 ${
+          className={`p-3 flex items-center gap-2 border-t border-outline-variant/40 ${
             expanded ? "lg:justify-between justify-center" : "justify-center"
           }`}
         >
           <span
             className="inline-flex items-center px-2.5 py-1 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-mono font-semibold border border-outline-variant/40"
-            title={`${t.appName} v0.1.1`}
+            title={`${t.appName} v0.1.2`}
           >
-            v0.1.1
+            v0.1.2
           </span>
+          {expanded && (
+            <button
+              type="button"
+              onClick={onOpenCookies}
+              className={`hidden lg:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                cookiesActive
+                  ? "bg-primary-container text-on-primary-container border-primary/40"
+                  : "bg-surface-container-high text-on-surface-variant border-outline-variant/40 hover:text-on-surface"
+              }`}
+              title={t.settings.cookiesSection}
+            >
+              <Icon name="cookie" filled={cookiesActive} size={14} />
+              <span>Cookies</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -230,7 +249,7 @@ export function NavShell({
         {/* Compact Top App Bar */}
         <header className="h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 bg-background/90 backdrop-blur-md border-b border-outline-variant/40">
           <div className="flex items-center gap-3 min-w-0">
-            <ClipoLogo size={30} className="sm:hidden shrink-0 rounded-[8px]" />
+            <ClipoLogo size={30} className="sm:hidden shrink-0" />
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-on-surface truncate leading-tight">
                 {activeTitle}

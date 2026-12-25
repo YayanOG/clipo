@@ -270,6 +270,14 @@ export function QueueView({
                           {item.eta && <span>• {t.queue.eta} {item.eta}</span>}
                         </span>
                       </div>
+                      {item.status === "running" && item.logTail.length > 0 && !logOpen && (
+                        <p
+                          className="text-[11px] font-mono text-on-surface-variant/85 truncate"
+                          title={item.logTail[item.logTail.length - 1]}
+                        >
+                          {item.logTail[item.logTail.length - 1]}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
