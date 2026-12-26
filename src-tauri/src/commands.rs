@@ -36,12 +36,14 @@ pub async fn extract_metadata(
     cookies_file: Option<String>,
     cookies_from_browser: Option<String>,
 ) -> Result<MediaMetadata, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
     state
         .extractor
-        .extract_metadata(
+        .extract_metadata_with_settings(
             &url,
             cookies_file.as_deref(),
             cookies_from_browser.as_deref(),
+            &settings,
         )
         .await
         .map_err(|e| e.to_string())

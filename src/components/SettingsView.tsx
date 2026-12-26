@@ -453,6 +453,28 @@ export function SettingsView({
             />
           </label>
 
+          <label className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/45 cursor-pointer select-none">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-sm font-semibold text-on-surface">
+                {t.settings.youtubePremiumExperimentalLabel}
+              </div>
+              <div className="text-xs text-on-surface-variant">
+                {t.settings.youtubePremiumExperimentalDesc}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="clipo-switch"
+              checked={settings.youtubePremiumIosExperimental}
+              onChange={(e) =>
+                onUpdateSettings({
+                  youtubePremiumIosExperimental: e.target.checked,
+                })
+              }
+            />
+          </label>
+
           <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/45 cursor-pointer select-none">
             <input
               type="checkbox"

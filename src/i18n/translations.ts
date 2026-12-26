@@ -149,6 +149,8 @@ export interface Translations {
     bestQuality: string;
     bestQualityVideoDesc: string;
     bestQualityAudioDesc: string;
+    premiumBadge: string;
+    premiumAudioBadge: string;
     availableFormats: string;
     container: string;
     audioBitrate: string;
@@ -178,6 +180,8 @@ export interface Translations {
     labelFailed: string;
     labelCancelled: string;
     phaseMuxing: string;
+    phaseConvertingAudio: string;
+    phaseEmbedding: string;
     pause: string;
     resume: string;
     showLog: string;
@@ -260,6 +264,8 @@ export interface Translations {
     minimizeToTrayDesc: string;
     clipboardAutoDetectLabel: string;
     clipboardAutoDetectDesc: string;
+    youtubePremiumExperimentalLabel: string;
+    youtubePremiumExperimentalDesc: string;
     metadataSection: string;
     embedMetadataDesc: string;
     embedThumbnailDesc: string;
@@ -517,6 +523,8 @@ const ES: Translations = {
     bestQuality: "Mejor calidad automática",
     bestQualityVideoDesc: "Mejor video + audio compatible con el contenedor",
     bestQualityAudioDesc: "Mejor pista de audio convertida al formato elegido",
+    premiumBadge: "1080p Premium",
+    premiumAudioBadge: "Premium",
     availableFormats: "Formatos disponibles",
     container: "Contenedor",
     audioBitrate: "Tasa de bits de audio",
@@ -546,6 +554,8 @@ const ES: Translations = {
     labelFailed: "Fallida",
     labelCancelled: "Cancelada",
     phaseMuxing: "Uniendo video y audio (ffmpeg)...",
+    phaseConvertingAudio: "Convirtiendo audio (ffmpeg)...",
+    phaseEmbedding: "Incrustando metadatos/subtítulos...",
     pause: "Pausar",
     resume: "Reanudar",
     showLog: "Ver registro",
@@ -628,6 +638,8 @@ const ES: Translations = {
     minimizeToTrayDesc: "Mantiene Clipo ejecutándose en segundo plano para no interrumpir descargas en curso.",
     clipboardAutoDetectLabel: "Detectar enlaces del portapapeles",
     clipboardAutoDetectDesc: "Muestra un aviso discreto al volver a Clipo con una URL copiada.",
+    youtubePremiumExperimentalLabel: "Intentar desbloquear 1080p Premium sin cuenta (experimental)",
+    youtubePremiumExperimentalDesc: "Usa el cliente experimental iOS de YouTube (formato HLS 616) cuando no hay cookies activas. Puede devolver HTTP 403 en algunos videos; con cookies de YouTube Premium no es necesario.",
     metadataSection: "Metadatos y SponsorBlock",
     embedMetadataDesc: "Escribe título, artista y fecha en el archivo final.",
     embedThumbnailDesc: "Usa la miniatura como carátula incrustada.",
@@ -885,6 +897,8 @@ const EN: Translations = {
     bestQuality: "Automatic best quality",
     bestQualityVideoDesc: "Best video + audio merged into selected container",
     bestQualityAudioDesc: "Best audio track converted to selected container",
+    premiumBadge: "1080p Premium",
+    premiumAudioBadge: "Premium",
     availableFormats: "Available formats",
     container: "Container",
     audioBitrate: "Audio bitrate",
@@ -914,6 +928,8 @@ const EN: Translations = {
     labelFailed: "Failed",
     labelCancelled: "Cancelled",
     phaseMuxing: "Merging video & audio (ffmpeg)...",
+    phaseConvertingAudio: "Converting audio (ffmpeg)...",
+    phaseEmbedding: "Embedding metadata/subtitles...",
     pause: "Pause",
     resume: "Resume",
     showLog: "Show log",
@@ -996,6 +1012,8 @@ const EN: Translations = {
     minimizeToTrayDesc: "Keeps Clipo running in the background so ongoing downloads are not interrupted.",
     clipboardAutoDetectLabel: "Auto-detect clipboard links",
     clipboardAutoDetectDesc: "Shows a subtle prompt when returning to Clipo with a copied URL.",
+    youtubePremiumExperimentalLabel: "Try unlocking 1080p Premium without account (experimental)",
+    youtubePremiumExperimentalDesc: "Uses YouTube's experimental iOS client (HLS format 616) when no cookies are active. May return HTTP 403 on some videos; not needed when signed in with YouTube Premium cookies.",
     metadataSection: "Metadata & SponsorBlock",
     embedMetadataDesc: "Writes title, artist, and date tags into the file.",
     embedThumbnailDesc: "Embeds thumbnail artwork as cover image.",

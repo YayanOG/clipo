@@ -1,6 +1,8 @@
 use crate::binaries::BinaryManager;
 use crate::db::Database;
-use crate::extractor::{build_ytdlp_args_with_settings, parse_after_move_line, parse_progress_line};
+use crate::extractor::{
+    build_ytdlp_args_with_settings, is_youtube_url, parse_after_move_line, parse_progress_line,
+};
 use crate::models::{EnqueueRequest, HistoryItem, QueueItem, QueueProgressEvent, QueueStatus};
 use crate::process_util::{configure_tokio_command_no_window, kill_process_tree};
 use anyhow::{anyhow, Context, Result};
@@ -132,6 +134,7 @@ impl QueueEngine {
             id: item.id.clone(),
             status: item.status,
             phase: item.phase.clone(),
+            phase_started_at: item.phase_started_at.clone(),
             percent: item.percent,
             speed: item.speed.clone(),
             eta: item.eta.clone(),
@@ -175,6 +178,7 @@ impl QueueEngine {
             mode: req.mode,
             status: QueueStatus::Queued,
             phase: None,
+            phase_started_at: None,
             percent: 0.0,
             speed: None,
             eta: None,
@@ -272,7 +276,7 @@ impl QueueEngine {
             .ok_or_else(|| anyhow!("Queue item '{id}' not found"))?;
 
         item.status = QueueStatus::Queued;
-        item.phase = None;
+        set_phase(&mut item, None);
         item.percent = 0.0;
         item.downloaded_bytes = 0;
         item.total_bytes = None;
@@ -445,12 +449,103 @@ async fn dispatch_loop(engine: Arc<QueueEngine>) {
     }
 }
 
+fn is_postprocess_phase(phase: Option<&str>) -> bool {
+    matches!(
+        phase,
+        Some("muxing" | "converting_audio" | "embedding")
+    )
+}
+
+fn set_phase(item: &mut QueueItem, next_phase: Option<&str>) {
+    match next_phase {
+        Some(next) => {
+            if item.phase.as_deref() != Some(next) {
+                item.phase = Some(next.to_string());
+                item.phase_started_at = Some(Utc::now().to_rfc3339());
+            }
+        }
+        None => {
+            item.phase = None;
+            item.phase_started_at = None;
+        }
+    }
+}
+
 fn push_log_tail(log_tail: &mut Vec<String>, line: &str) {
     if log_tail.len() >= MAX_LOG_TAIL_LINES {
         let excess = log_tail.len() + 1 - MAX_LOG_TAIL_LINES;
         log_tail.drain(0..excess);
     }
     log_tail.push(line.to_string());
+}
+
+fn process_output_line(
+    engine: &QueueEngine,
+    item: &mut QueueItem,
+    raw_line: &str,
+    last_persist: &mut Instant,
+    last_non_empty_line: &mut Option<String>,
+) {
+    let trimmed = raw_line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    if let Some(path) = parse_after_move_line(trimmed) {
+        item.output_path = Some(path.clone());
+        push_log_tail(&mut item.log_tail, &format!("Saved: {path}"));
+        item.updated_at = Utc::now().to_rfc3339();
+        let _ = engine.db.upsert_queue_item(item);
+        *last_persist = Instant::now();
+        engine.emit(item, Some(format!("Saved: {path}")));
+        return;
+    }
+
+    if let Some(progress) = parse_progress_line(trimmed) {
+        if is_postprocess_phase(progress.phase.as_deref()) {
+            set_phase(item, progress.phase.as_deref());
+            item.percent = item.percent.max(progress.percent);
+            item.speed = None;
+            item.eta = None;
+            push_log_tail(&mut item.log_tail, trimmed);
+            item.updated_at = Utc::now().to_rfc3339();
+            engine.emit(item, Some(trimmed.to_string()));
+        } else {
+            let next_phase = progress.phase.as_deref().unwrap_or("downloading");
+            set_phase(item, Some(next_phase));
+            item.percent = progress.percent;
+            if let Some(dl) = progress.downloaded_bytes {
+                item.downloaded_bytes = dl;
+            }
+            if let Some(total) = progress.total_bytes {
+                item.total_bytes = Some(total);
+            }
+            if progress.speed.is_some() {
+                item.speed = progress.speed;
+            }
+            if progress.eta.is_some() {
+                item.eta = progress.eta;
+            }
+            item.updated_at = Utc::now().to_rfc3339();
+            engine.emit(item, None);
+        }
+
+        if last_persist.elapsed() >= DB_PROGRESS_THROTTLE {
+            let _ = engine.db.upsert_queue_item(item);
+            *last_persist = Instant::now();
+        }
+        return;
+    }
+
+    *last_non_empty_line = Some(trimmed.to_string());
+    push_log_tail(&mut item.log_tail, trimmed);
+    item.updated_at = Utc::now().to_rfc3339();
+    engine.emit(item, Some(trimmed.to_string()));
+
+    if last_persist.elapsed() >= DB_PROGRESS_THROTTLE {
+        let _ = engine.db.upsert_queue_item(item);
+        *last_persist = Instant::now();
+    }
 }
 
 async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_resume: bool) {
@@ -463,7 +558,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         Some(p) => p,
         None => {
             item.status = QueueStatus::Failed;
-            item.phase = None;
+            set_phase(&mut item, None);
             item.error_message = Some("yt-dlp binary is not installed".to_string());
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -476,7 +571,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         Ok(r) => r,
         Err(e) => {
             item.status = QueueStatus::Failed;
-            item.phase = None;
+            set_phase(&mut item, None);
             item.error_message = Some(format!("Invalid queued request JSON: {e}"));
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -490,7 +585,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 
     if let Err(e) = tokio::fs::create_dir_all(&item.output_dir).await {
         item.status = QueueStatus::Failed;
-        item.phase = None;
+        set_phase(&mut item, None);
         item.error_message = Some(format!(
             "Failed to create output directory '{}': {e}",
             item.output_dir
@@ -515,7 +610,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         .map(|(name, _)| format!(" (JS runtime: {name})"))
         .unwrap_or_default();
     let start_line = format!("[clipo] Starting yt-dlp{js_info}...");
-    item.phase = Some("preparing".to_string());
+    set_phase(&mut item, Some("preparing"));
     push_log_tail(&mut item.log_tail, &start_line);
     item.updated_at = Utc::now().to_rfc3339();
     let _ = engine.db.upsert_queue_item(&item);
@@ -535,7 +630,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         Ok(c) => c,
         Err(e) => {
             item.status = QueueStatus::Failed;
-            item.phase = None;
+            set_phase(&mut item, None);
             item.error_message = Some(format!("Failed to spawn yt-dlp: {e}"));
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -544,7 +639,8 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         }
     };
 
-    if let Some(pid) = child.id() {
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
         if let Ok(mut pids) = engine.active_pids.lock() {
             pids.insert(item.id.clone(), pid);
         }
@@ -566,77 +662,106 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 
     let mut last_persist = Instant::now();
     let mut last_non_empty_line: Option<String> = None;
+    let mut exit_status: Option<std::io::Result<std::process::ExitStatus>> = None;
 
-    while let Some(raw_line) = line_rx.recv().await {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await;
 
-        if let Some(path) = parse_after_move_line(trimmed) {
-            item.output_path = Some(path.clone());
-            push_log_tail(&mut item.log_tail, &format!("Saved: {path}"));
-            item.updated_at = Utc::now().to_rfc3339();
-            let _ = engine.db.upsert_queue_item(&item);
-            last_persist = Instant::now();
-            engine.emit(&item, Some(format!("Saved: {path}")));
-            continue;
-        }
+    let wait_fut = child.wait();
+    tokio::pin!(wait_fut);
 
-        if let Some(progress) = parse_progress_line(trimmed) {
-            if progress.phase.as_deref() == Some("muxing") {
-                item.phase = Some("muxing".to_string());
-                item.percent = item.percent.max(progress.percent);
-                item.speed = None;
-                item.eta = None;
-                push_log_tail(&mut item.log_tail, trimmed);
-                item.updated_at = Utc::now().to_rfc3339();
-                engine.emit(&item, Some(trimmed.to_string()));
-            } else {
-                item.phase = progress.phase.or_else(|| Some("downloading".to_string()));
-                item.percent = progress.percent;
-                if let Some(dl) = progress.downloaded_bytes {
-                    item.downloaded_bytes = dl;
+    loop {
+        tokio::select! {
+            maybe_line = line_rx.recv() => {
+                match maybe_line {
+                    Some(raw_line) => {
+                        process_output_line(
+                            &engine,
+                            &mut item,
+                            &raw_line,
+                            &mut last_persist,
+                            &mut last_non_empty_line,
+                        );
+                    }
+                    None => break,
                 }
-                if let Some(total) = progress.total_bytes {
-                    item.total_bytes = Some(total);
-                }
-                if progress.speed.is_some() {
-                    item.speed = progress.speed;
-                }
-                if progress.eta.is_some() {
-                    item.eta = progress.eta;
-                }
-                item.updated_at = Utc::now().to_rfc3339();
-                engine.emit(&item, None);
             }
-
-            if last_persist.elapsed() >= DB_PROGRESS_THROTTLE {
-                let _ = engine.db.upsert_queue_item(&item);
-                last_persist = Instant::now();
+            res = &mut wait_fut => {
+                exit_status = Some(res);
+                break;
             }
-            continue;
-        }
-
-        last_non_empty_line = Some(trimmed.to_string());
-        push_log_tail(&mut item.log_tail, trimmed);
-        item.updated_at = Utc::now().to_rfc3339();
-        engine.emit(&item, Some(trimmed.to_string()));
-
-        if last_persist.elapsed() >= DB_PROGRESS_THROTTLE {
-            let _ = engine.db.upsert_queue_item(&item);
-            last_persist = Instant::now();
+            _ = heartbeat.tick() => {
+                if is_postprocess_phase(item.phase.as_deref()) {
+                    engine.emit(&item, None);
+                }
+            }
         }
     }
 
-    if let Some(h) = stdout_handle {
-        let _ = h.await;
-    }
-    if let Some(h) = stderr_handle {
-        let _ = h.await;
+    if exit_status.is_some() {
+        let _ = tokio::time::timeout(Duration::from_millis(1500), async {
+            while let Some(raw_line) = line_rx.recv().await {
+                process_output_line(
+                    &engine,
+                    &mut item,
+                    &raw_line,
+                    &mut last_persist,
+                    &mut last_non_empty_line,
+                );
+            }
+        })
+        .await;
+
+        let mut lingering_pipes = false;
+        if let Some(h) = stdout_handle {
+            let abort_handle = h.abort_handle();
+            if tokio::time::timeout(Duration::from_millis(500), h)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+                lingering_pipes = true;
+            }
+        }
+        if let Some(h) = stderr_handle {
+            let abort_handle = h.abort_handle();
+            if tokio::time::timeout(Duration::from_millis(500), h)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+                lingering_pipes = true;
+            }
+        }
+        if lingering_pipes {
+            if let Some(pid) = child_pid {
+                kill_process_tree(pid).await;
+            }
+        }
+    } else {
+        if let Some(h) = stdout_handle {
+            let abort_handle = h.abort_handle();
+            if tokio::time::timeout(Duration::from_secs(2), h)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+            }
+        }
+        if let Some(h) = stderr_handle {
+            let abort_handle = h.abort_handle();
+            if tokio::time::timeout(Duration::from_secs(2), h)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+            }
+        }
+        exit_status = Some(wait_fut.await);
     }
 
-    let status_res = child.wait().await;
+    let status_res = exit_status.expect("exit status must be set after process loop");
     let intended = engine
         .cancel_flags
         .lock()
@@ -645,7 +770,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 
     if let Some(target_status) = intended {
         item.status = target_status;
-        item.phase = None;
+        set_phase(&mut item, None);
         item.speed = None;
         item.eta = None;
         item.updated_at = Utc::now().to_rfc3339();
@@ -664,7 +789,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
             let file_exists = Path::new(&file_path).exists();
 
             item.status = QueueStatus::Completed;
-            item.phase = None;
+            set_phase(&mut item, None);
             item.percent = 100.0;
             item.speed = None;
             item.eta = None;
@@ -709,12 +834,45 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
                 .code()
                 .map(|c| format!("yt-dlp exited with code {c}"))
                 .unwrap_or_else(|| "yt-dlp terminated unexpectedly".to_string());
-            let err_msg = match last_non_empty_line {
+            let mut err_msg = match last_non_empty_line {
                 Some(line) => format!("{code_desc}: {line}"),
                 None => code_desc,
             };
+
+            let mentions_403 = {
+                let err_lower = err_msg.to_ascii_lowercase();
+                err_lower.contains("403")
+                    || err_lower.contains("forbidden")
+                    || item.log_tail.iter().rev().take(20).any(|l| {
+                        let lower = l.to_ascii_lowercase();
+                        lower.contains("403") || lower.contains("forbidden")
+                    })
+            };
+            let no_cookies = req
+                .cookies_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+                && req
+                    .cookies_from_browser
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none();
+            let is_experimental_yt_premium = (settings.youtube_premium_ios_experimental
+                && is_youtube_url(&req.url)
+                && no_cookies)
+                || req.video_format_id.as_deref() == Some("616");
+
+            if mentions_403 && is_experimental_yt_premium {
+                err_msg.push_str(
+                    " (YouTube returned HTTP 403 for experimental 1080p Premium without YouTube Premium cookies — sign in with YouTube Premium cookies or select standard 1080p)",
+                );
+            }
+
             item.status = QueueStatus::Failed;
-            item.phase = None;
+            set_phase(&mut item, None);
             item.speed = None;
             item.eta = None;
             item.error_message = Some(err_msg);
@@ -724,7 +882,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         }
         Err(e) => {
             item.status = QueueStatus::Failed;
-            item.phase = None;
+            set_phase(&mut item, None);
             item.speed = None;
             item.eta = None;
             item.error_message = Some(format!("Failed waiting for yt-dlp: {e}"));
@@ -738,6 +896,57 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::DownloadMode;
+
+    #[test]
+    fn phase_helpers_transition_and_preserve_started_at() {
+        assert!(!is_postprocess_phase(None));
+        assert!(!is_postprocess_phase(Some("preparing")));
+        assert!(!is_postprocess_phase(Some("downloading")));
+        assert!(is_postprocess_phase(Some("muxing")));
+        assert!(is_postprocess_phase(Some("converting_audio")));
+        assert!(is_postprocess_phase(Some("embedding")));
+
+        let now = Utc::now().to_rfc3339();
+        let mut item = QueueItem {
+            id: "q-phase".to_string(),
+            url: "https://example.com/v".to_string(),
+            title: "Test".to_string(),
+            author: None,
+            thumbnail: None,
+            duration: None,
+            mode: DownloadMode::Video,
+            status: QueueStatus::Running,
+            phase: None,
+            phase_started_at: None,
+            percent: 0.0,
+            speed: None,
+            eta: None,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            output_dir: ".".to_string(),
+            output_path: None,
+            error_message: None,
+            request_json: "{}".to_string(),
+            log_tail: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        set_phase(&mut item, Some("converting_audio"));
+        assert_eq!(item.phase.as_deref(), Some("converting_audio"));
+        let started_first = item.phase_started_at.clone();
+        assert!(started_first.is_some());
+
+        // Repeating the same phase preserves phase_started_at
+        set_phase(&mut item, Some("converting_audio"));
+        assert_eq!(item.phase_started_at, started_first);
+
+        // Changing to None clears both phase and phase_started_at
+        set_phase(&mut item, None);
+        assert_eq!(item.phase, None);
+        assert_eq!(item.phase_started_at, None);
+    }
 
     #[test]
     fn queue_engine_new_does_not_require_tokio_runtime() {

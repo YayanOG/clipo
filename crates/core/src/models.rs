@@ -62,6 +62,8 @@ pub struct MediaFormat {
     pub asr: Option<u32>,
     #[serde(default)]
     pub audio_track: Option<String>,
+    #[serde(default)]
+    pub is_premium: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,6 +267,8 @@ pub struct QueueItem {
     pub status: QueueStatus,
     #[serde(default)]
     pub phase: Option<String>,
+    #[serde(default)]
+    pub phase_started_at: Option<String>,
     pub percent: f64,
     pub speed: Option<String>,
     pub eta: Option<String>,
@@ -286,6 +290,8 @@ pub struct QueueProgressEvent {
     pub status: QueueStatus,
     #[serde(default)]
     pub phase: Option<String>,
+    #[serde(default)]
+    pub phase_started_at: Option<String>,
     pub percent: f64,
     pub speed: Option<String>,
     pub eta: Option<String>,
@@ -405,6 +411,8 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     #[serde(default)]
     pub startup_update_choice_asked: bool,
+    #[serde(default)]
+    pub youtube_premium_ios_experimental: bool,
 }
 
 impl Default for AppSettings {
@@ -439,6 +447,7 @@ impl Default for AppSettings {
             clipboard_auto_detect: true,
             check_updates_on_startup: false,
             startup_update_choice_asked: false,
+            youtube_premium_ios_experimental: false,
         }
     }
 }

@@ -51,6 +51,7 @@ const DEFAULT_BROWSER_SETTINGS: AppSettings = {
   useCookies: false,
   cookiesFile: null,
   cookiesFromBrowser: null,
+  youtubePremiumIosExperimental: false,
   sponsorblockDefault: null,
   clipboardAutoDetect: true,
   checkUpdatesOnStartup: false,

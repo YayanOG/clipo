@@ -94,6 +94,74 @@ pub struct Extractor {
     binaries: Arc<BinaryManager>,
 }
 
+/// Returns `true` if the URL points to a YouTube host (case-insensitive).
+pub fn is_youtube_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host = authority
+        .split('@')
+        .next_back()
+        .unwrap_or(authority)
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+
+    matches!(
+        host.as_str(),
+        "youtube.com" | "youtu.be" | "music.youtube.com" | "m.youtube.com"
+    ) || host.ends_with(".youtube.com")
+        || host.ends_with(".youtu.be")
+}
+
+/// Returns `true` when a format represents a YouTube Premium / enhanced bitrate stream.
+pub fn is_youtube_premium_format(
+    format_id: &str,
+    format_note: Option<&str>,
+    is_youtube: bool,
+) -> bool {
+    if let Some(note) = format_note {
+        let lower = note.to_ascii_lowercase();
+        if lower.contains("premium") || lower.contains("enhanced") {
+            return true;
+        }
+    }
+
+    if is_youtube {
+        let base_id = format_id
+            .split(['-', '.'])
+            .next()
+            .unwrap_or(format_id)
+            .trim();
+        return matches!(base_id, "356" | "616" | "712" | "721" | "141" | "774");
+    }
+
+    false
+}
+
+/// Appends experimental `ios` player client args to expose 1080p Premium formats when no cookies are configured.
+pub fn append_youtube_premium_experimental_args(
+    args: &mut Vec<String>,
+    url: &str,
+    cookies_file: Option<&str>,
+    cookies_from_browser: Option<&str>,
+    settings: &AppSettings,
+) {
+    if settings.youtube_premium_ios_experimental
+        && is_youtube_url(url)
+        && non_empty(cookies_file).is_none()
+        && non_empty(cookies_from_browser).is_none()
+        && !args.iter().any(|a| a == "--extractor-args")
+    {
+        args.push("--extractor-args".to_string());
+        args.push("youtube:player_client=default,ios;formats=missing_pot".to_string());
+    }
+}
+
 pub fn append_js_runtime_args(args: &mut Vec<String>, binaries: &BinaryManager) {
     if args.iter().any(|a| a == "--js-runtimes" || a == "--no-js-runtimes") {
         return;
@@ -114,6 +182,22 @@ impl Extractor {
         url: &str,
         cookies_file: Option<&str>,
         cookies_from_browser: Option<&str>,
+    ) -> Result<MediaMetadata> {
+        self.extract_metadata_with_settings(
+            url,
+            cookies_file,
+            cookies_from_browser,
+            &AppSettings::default(),
+        )
+        .await
+    }
+
+    pub async fn extract_metadata_with_settings(
+        &self,
+        url: &str,
+        cookies_file: Option<&str>,
+        cookies_from_browser: Option<&str>,
+        settings: &AppSettings,
     ) -> Result<MediaMetadata> {
         let ytdlp = self
             .binaries
@@ -147,6 +231,14 @@ impl Extractor {
             args.push("--cookies-from-browser".to_string());
             args.push(browser.to_string());
         }
+
+        append_youtube_premium_experimental_args(
+            &mut args,
+            trimmed,
+            cookies_file,
+            cookies_from_browser,
+            settings,
+        );
 
         args.push("--".to_string());
         args.push(trimmed.to_string());
@@ -405,6 +497,12 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
         str_field("playlist_title")
     };
 
+    let extractor = str_field("extractor");
+    let is_youtube = extractor
+        .as_deref()
+        .is_some_and(|e| e.to_ascii_lowercase().contains("youtube"))
+        || is_youtube_url(&url);
+
     let formats: Vec<MediaFormat> = value
         .get("formats")
         .and_then(|v| v.as_array())
@@ -442,6 +540,8 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
                         .get("format_note")
                         .and_then(|v| v.as_str())
                         .map(ToString::to_string);
+                    let is_premium =
+                        is_youtube_premium_format(&format_id, format_note.as_deref(), is_youtube);
                     let audio_track = f
                         .get("audio_track")
                         .and_then(|v| v.as_str())
@@ -481,6 +581,7 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
                         audio_channels: f.get("audio_channels").and_then(|v| v.as_u64()).map(|n| n as u32),
                         asr: f.get("asr").and_then(|v| v.as_u64()).map(|n| n as u32),
                         audio_track,
+                        is_premium,
                     })
                 })
                 .collect()
@@ -555,7 +656,7 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
         duration_string,
         thumbnail: pick_best_thumbnail(value),
         webpage_url,
-        extractor: str_field("extractor"),
+        extractor,
         view_count: value.get("view_count").and_then(|v| v.as_u64()),
         upload_date: str_field("upload_date"),
         description: str_field("description"),
@@ -884,6 +985,14 @@ pub fn build_ytdlp_args_with_settings(
         }
     }
 
+    append_youtube_premium_experimental_args(
+        &mut args,
+        &req.url,
+        req.cookies_file.as_deref(),
+        req.cookies_from_browser.as_deref(),
+        settings,
+    );
+
     if !args.iter().any(|a| a == "--downloader") {
         let engine = req.download_engine.unwrap_or(settings.download_engine);
         let fragments = req
@@ -1032,9 +1141,35 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
         });
     }
 
+    if trimmed.starts_with("[ExtractAudio]") || trimmed.starts_with("[VideoConvertor]") {
+        return Some(ParsedProgress {
+            percent: 99.0,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed: None,
+            eta: None,
+            phase: Some("converting_audio".to_string()),
+        });
+    }
+
+    if trimmed.starts_with("[EmbedThumbnail]")
+        || trimmed.starts_with("[Metadata]")
+        || trimmed.starts_with("[EmbedSubtitle]")
+        || trimmed.starts_with("[ModifyChapters]")
+        || trimmed.starts_with("[ThumbnailsConvertor]")
+    {
+        return Some(ParsedProgress {
+            percent: 99.0,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed: None,
+            eta: None,
+            phase: Some("embedding".to_string()),
+        });
+    }
+
     if trimmed.starts_with("[Merger]")
         || trimmed.starts_with("[VideoRemuxer]")
-        || trimmed.starts_with("[ExtractAudio]")
         || trimmed.starts_with("[Fixup")
         || trimmed.contains("Merging formats into")
         || trimmed.contains("Muxing")
@@ -1274,17 +1409,109 @@ mod tests {
             Some("muxing".to_string())
         );
 
-        let extract = "[ExtractAudio] Destination: track.mp3";
-        assert_eq!(
-            parse_progress_line(extract).and_then(|p| p.phase),
-            Some("muxing".to_string())
-        );
-
         let fixup = "[FixupM3u8] Fixing MPEG-TS in MP4 container";
         assert_eq!(
             parse_progress_line(fixup).and_then(|p| p.phase),
             Some("muxing".to_string())
         );
+
+        let extract = "[ExtractAudio] Destination: track.mp3";
+        let p_extract = parse_progress_line(extract).expect("should parse ExtractAudio");
+        assert!((p_extract.percent - 99.0).abs() < 0.01);
+        assert_eq!(p_extract.phase.as_deref(), Some("converting_audio"));
+        assert_eq!(p_extract.speed, None);
+        assert_eq!(p_extract.eta, None);
+
+        let convertor = "[VideoConvertor] Converting video from webm to mp4";
+        assert_eq!(
+            parse_progress_line(convertor).and_then(|p| p.phase),
+            Some("converting_audio".to_string())
+        );
+
+        for line in [
+            "[EmbedThumbnail] ffmpeg: Adding thumbnail to \"track.mp3\"",
+            "[Metadata] Adding metadata to \"track.mp3\"",
+            "[EmbedSubtitle] Embedding subtitles in \"video.mkv\"",
+            "[ModifyChapters] Removing chapters from \"video.mp4\"",
+            "[ThumbnailsConvertor] Converting thumbnail to jpg",
+        ] {
+            let p_emb = parse_progress_line(line).expect("should parse embedding line");
+            assert!((p_emb.percent - 99.0).abs() < 0.01);
+            assert_eq!(p_emb.phase.as_deref(), Some("embedding"));
+            assert_eq!(p_emb.speed, None);
+            assert_eq!(p_emb.eta, None);
+        }
+    }
+
+    #[test]
+    fn detects_and_preserves_youtube_premium_formats() {
+        let json = serde_json::json!({
+            "id": "abc123",
+            "title": "Premium Test",
+            "webpage_url": "https://www.youtube.com/watch?v=abc123",
+            "extractor": "youtube",
+            "formats": [
+                { "format_id": "137", "ext": "mp4", "height": 1080, "vcodec": "avc1", "acodec": "none", "format_note": "1080p" },
+                { "format_id": "616", "ext": "mp4", "height": 1080, "vcodec": "vp9", "acodec": "none", "format_note": "1080p Premium" },
+                { "format_id": "356", "ext": "mp4", "height": 1080, "vcodec": "vp9", "acodec": "none" },
+                { "format_id": "712", "ext": "mp4", "height": 1080, "vcodec": "av01", "acodec": "none" },
+                { "format_id": "721-drc", "ext": "mp4", "height": 1080, "vcodec": "av01", "acodec": "none" },
+                { "format_id": "141", "ext": "m4a", "vcodec": "none", "acodec": "mp4a" },
+                { "format_id": "774.0", "ext": "webm", "vcodec": "none", "acodec": "opus" },
+                { "format_id": "999", "ext": "mp4", "height": 1080, "vcodec": "avc1", "acodec": "none", "format_note": "1080p Premium" }
+            ]
+        });
+
+        let meta = parse_metadata_json(&json, "https://www.youtube.com/watch?v=abc123");
+        assert_eq!(meta.formats.len(), 8);
+
+        let by_id = |id: &str| meta.formats.iter().find(|f| f.format_id == id).unwrap();
+        assert!(!by_id("137").is_premium);
+        assert!(by_id("616").is_premium);
+        assert!(by_id("356").is_premium);
+        assert!(by_id("712").is_premium);
+        assert!(by_id("721-drc").is_premium);
+        assert!(by_id("141").is_premium);
+        assert!(by_id("774.0").is_premium);
+        assert!(by_id("999").is_premium);
+    }
+
+    #[test]
+    fn builds_experimental_youtube_premium_ios_args() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-ios-bin"));
+        let out = PathBuf::from("Downloads/Clipo");
+        let settings = AppSettings {
+            youtube_premium_ios_experimental: true,
+            ..Default::default()
+        };
+
+        let req = base_request(DownloadMode::Video);
+        let args = build_ytdlp_args_with_settings(&req, &bm, &out, false, &settings);
+        let idx = args
+            .iter()
+            .position(|a| a == "--extractor-args")
+            .expect("should include --extractor-args");
+        assert_eq!(
+            args.get(idx + 1).map(String::as_str),
+            Some("youtube:player_client=default,ios;formats=missing_pot")
+        );
+
+        let mut with_cookies = base_request(DownloadMode::Video);
+        with_cookies.cookies_file = Some("cookies.txt".to_string());
+        let cookie_args =
+            build_ytdlp_args_with_settings(&with_cookies, &bm, &out, false, &settings);
+        assert!(!cookie_args.contains(&"--extractor-args".to_string()));
+
+        let mut with_browser_cookies = base_request(DownloadMode::Video);
+        with_browser_cookies.cookies_from_browser = Some("chrome".to_string());
+        let browser_args =
+            build_ytdlp_args_with_settings(&with_browser_cookies, &bm, &out, false, &settings);
+        assert!(!browser_args.contains(&"--extractor-args".to_string()));
+
+        let mut non_yt = base_request(DownloadMode::Video);
+        non_yt.url = "https://vimeo.com/123456".to_string();
+        let non_yt_args = build_ytdlp_args_with_settings(&non_yt, &bm, &out, false, &settings);
+        assert!(!non_yt_args.contains(&"--extractor-args".to_string()));
     }
 
     #[test]

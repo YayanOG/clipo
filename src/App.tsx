@@ -92,6 +92,7 @@ const INITIAL_SETTINGS: AppSettings = {
   useCookies: false,
   cookiesFile: null,
   cookiesFromBrowser: null,
+  youtubePremiumIosExperimental: false,
   sponsorblockDefault: null,
   clipboardAutoDetect: true,
   checkUpdatesOnStartup: false,
@@ -268,6 +269,10 @@ export function App() {
           ...existing,
           status: ev.status,
           phase: ev.status === "running" ? (ev.phase ?? existing.phase) : null,
+          phaseStartedAt:
+            ev.status === "running"
+              ? (ev.phaseStartedAt ?? existing.phaseStartedAt ?? null)
+              : null,
           percent: ev.percent,
           speed: ev.speed,
           eta: ev.eta,

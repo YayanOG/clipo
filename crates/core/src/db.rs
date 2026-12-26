@@ -210,6 +210,7 @@ impl Database {
             mode: DownloadMode::from_str(&mode_str).unwrap_or(DownloadMode::Video),
             status: QueueStatus::from_str(&status_str).unwrap_or(QueueStatus::Queued),
             phase: None,
+            phase_started_at: None,
             percent: row.get(8)?,
             speed: row.get(9)?,
             eta: row.get(10)?,
@@ -575,6 +576,7 @@ mod tests {
         assert!(default_settings.minimize_to_tray_on_active_downloads);
         assert!(!default_settings.check_updates_on_startup);
         assert!(!default_settings.startup_update_choice_asked);
+        assert!(!default_settings.youtube_premium_ios_experimental);
 
         let mut custom = default_settings;
         custom.max_concurrent = 5;
@@ -588,6 +590,7 @@ mod tests {
         custom.cookies_from_browser = Some("firefox".to_string());
         custom.check_updates_on_startup = true;
         custom.startup_update_choice_asked = true;
+        custom.youtube_premium_ios_experimental = true;
         db.save_settings(&custom).unwrap();
 
         let loaded = db.get_settings().unwrap();
@@ -602,6 +605,7 @@ mod tests {
         assert_eq!(loaded.cookies_from_browser.as_deref(), Some("firefox"));
         assert!(loaded.check_updates_on_startup);
         assert!(loaded.startup_update_choice_asked);
+        assert!(loaded.youtube_premium_ios_experimental);
     }
 
     #[test]
@@ -631,6 +635,7 @@ mod tests {
         assert!(parsed.minimize_to_tray_on_active_downloads);
         assert!(!parsed.check_updates_on_startup);
         assert!(!parsed.startup_update_choice_asked);
+        assert!(!parsed.youtube_premium_ios_experimental);
     }
 
     #[test]
@@ -687,6 +692,7 @@ mod tests {
             mode: DownloadMode::Video,
             status: QueueStatus::Running,
             phase: None,
+            phase_started_at: None,
             percent: 42.5,
             speed: Some("2.0MiB/s".to_string()),
             eta: Some("00:12".to_string()),

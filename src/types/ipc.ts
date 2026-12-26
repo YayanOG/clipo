@@ -42,6 +42,7 @@ export interface MediaFormat {
   formatNote: string | null;
   hasVideo: boolean;
   hasAudio: boolean;
+  isPremium?: boolean;
   language?: string | null;
   languagePreference?: number | null;
   audioChannels?: number | null;
@@ -89,7 +90,12 @@ export type DownloadMode = "video" | "audio" | "command";
 
 export type DownloadEngine = "auto" | "native" | "aria2c";
 
-export type QueuePhase = "preparing" | "downloading" | "muxing";
+export type QueuePhase =
+  | "preparing"
+  | "downloading"
+  | "muxing"
+  | "converting_audio"
+  | "embedding";
 
 export type QueueStatus =
   | "queued"
@@ -151,6 +157,7 @@ export interface QueueItem {
   mode: DownloadMode;
   status: QueueStatus;
   phase?: QueuePhase | null;
+  phaseStartedAt?: string | null;
   percent: number;
   speed: string | null;
   eta: string | null;
@@ -169,6 +176,7 @@ export interface QueueProgressEvent {
   id: string;
   status: QueueStatus;
   phase?: QueuePhase | null;
+  phaseStartedAt?: string | null;
   percent: number;
   speed: string | null;
   eta: string | null;
@@ -247,6 +255,7 @@ export interface AppSettings {
   useCookies: boolean;
   cookiesFile: string | null;
   cookiesFromBrowser: string | null;
+  youtubePremiumIosExperimental: boolean;
   sponsorblockDefault: string | null;
   clipboardAutoDetect: boolean;
   checkUpdatesOnStartup: boolean;

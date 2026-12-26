@@ -1,8 +1,58 @@
-import { useMemo, useState } from "react";
-import type { QueueItem, QueueStatus } from "../types/ipc";
+import { useEffect, useMemo, useState } from "react";
+import type { QueueItem, QueuePhase, QueueStatus } from "../types/ipc";
 import type { Translations } from "../i18n/translations";
 import { formatBytes } from "../utils/format";
 import { Icon } from "./Icon";
+
+function isPostProcessingPhase(phase: QueuePhase | null | undefined): boolean {
+  return (
+    phase === "muxing" ||
+    phase === "converting_audio" ||
+    phase === "embedding"
+  );
+}
+
+function getPostProcessingBadge(
+  phase: QueuePhase | null | undefined,
+  t: Translations
+): { label: string; className: string; icon: string } | null {
+  switch (phase) {
+    case "muxing":
+      return {
+        label: t.queue.phaseMuxing,
+        className: "bg-tertiary-container text-on-tertiary-container",
+        icon: "merge",
+      };
+    case "converting_audio":
+      return {
+        label: t.queue.phaseConvertingAudio,
+        className: "bg-tertiary-container text-on-tertiary-container",
+        icon: "graphic_eq",
+      };
+    case "embedding":
+      return {
+        label: t.queue.phaseEmbedding,
+        className: "bg-tertiary-container text-on-tertiary-container",
+        icon: "label",
+      };
+    default:
+      return null;
+  }
+}
+
+function formatElapsed(startIso: string | null | undefined, nowMs: number): string {
+  if (!startIso) return "0:00";
+  const startMs = Date.parse(startIso);
+  if (Number.isNaN(startMs)) return "0:00";
+  const totalSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 type QueueFilter = "all" | "active" | "paused" | "completed" | "failed";
 
@@ -80,6 +130,24 @@ export function QueueView({
 }: QueueViewProps) {
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const hasPostProcessing = useMemo(
+    () =>
+      items.some(
+        (item) => item.status === "running" && isPostProcessingPhase(item.phase)
+      ),
+    [items]
+  );
+
+  useEffect(() => {
+    if (!hasPostProcessing) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [hasPostProcessing]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -184,15 +252,15 @@ export function QueueView({
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {filtered.map((item) => {
-            const isMuxing =
-              item.status === "running" && item.phase === "muxing";
-            const badge = isMuxing
-              ? {
-                  label: t.queue.phaseMuxing,
-                  className: "bg-tertiary-container text-on-tertiary-container",
-                  icon: "merge",
-                }
-              : getStatusBadge(item.status, t);
+            const postBadge =
+              item.status === "running"
+                ? getPostProcessingBadge(item.phase, t)
+                : null;
+            const isPostProcessing = Boolean(postBadge);
+            const badge = postBadge ?? getStatusBadge(item.status, t);
+            const elapsedText = isPostProcessing
+              ? formatElapsed(item.phaseStartedAt || item.updatedAt, nowMs)
+              : "";
             const pct = Math.min(100, Math.max(0, item.percent || 0));
             const logOpen = Boolean(expandedLogs[item.id]);
             const modeIcon =
@@ -247,7 +315,7 @@ export function QueueView({
 
                     {/* Progress Stats */}
                     <div className="pt-1 space-y-1.5">
-                      {isMuxing ? (
+                      {isPostProcessing ? (
                         <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
                       ) : item.status === "running" && pct <= 0 ? (
                         <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
@@ -269,8 +337,8 @@ export function QueueView({
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono text-on-surface-variant">
                         <span className="font-bold text-on-surface">
-                          {isMuxing
-                            ? t.queue.phaseMuxing
+                          {isPostProcessing && postBadge
+                            ? `${postBadge.label} • ${elapsedText}`
                             : item.status === "completed"
                             ? "100.0%"
                             : `${pct.toFixed(1)}%`}
@@ -280,8 +348,8 @@ export function QueueView({
                             {formatBytes(item.downloadedBytes)}
                             {item.totalBytes ? ` / ${formatBytes(item.totalBytes)}` : ""}
                           </span>
-                          {item.speed && !isMuxing && <span>• {item.speed}</span>}
-                          {item.eta && !isMuxing && (
+                          {item.speed && !isPostProcessing && <span>• {item.speed}</span>}
+                          {item.eta && !isPostProcessing && (
                             <span>
                               • {t.queue.eta} {item.eta}
                             </span>

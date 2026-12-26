@@ -98,6 +98,10 @@ export function getResolutionLabel(f: MediaFormat): string {
   return f.formatId;
 }
 
+export function isPremiumFormat(f: MediaFormat): boolean {
+  return Boolean(f.isPremium) || /premium|enhanced/i.test(f.formatNote ?? "");
+}
+
 export function sortVideoFormats(formats: MediaFormat[]): MediaFormat[] {
   return formats
     .filter((f) => f.hasVideo)
@@ -105,11 +109,13 @@ export function sortVideoFormats(formats: MediaFormat[]): MediaFormat[] {
     .sort((a, b) => {
       const hDiff = (b.height ?? 0) - (a.height ?? 0);
       if (hDiff !== 0) return hDiff;
+      const premDiff = Number(isPremiumFormat(b)) - Number(isPremiumFormat(a));
+      if (premDiff !== 0) return premDiff;
       const fpsDiff = (b.fps ?? 0) - (a.fps ?? 0);
       if (fpsDiff !== 0) return fpsDiff;
-      const sizeDiff = (getFormatSize(b) ?? 0) - (getFormatSize(a) ?? 0);
-      if (sizeDiff !== 0) return sizeDiff;
-      return (b.tbr ?? 0) - (a.tbr ?? 0);
+      const tbrDiff = (b.tbr ?? 0) - (a.tbr ?? 0);
+      if (tbrDiff !== 0) return tbrDiff;
+      return (getFormatSize(b) ?? 0) - (getFormatSize(a) ?? 0);
     });
 }
 
@@ -125,6 +131,8 @@ export function sortAudioFormats(formats: MediaFormat[]): MediaFormat[] {
         if (!langB) return -1;
         return langA.localeCompare(langB);
       }
+      const premDiff = Number(isPremiumFormat(b)) - Number(isPremiumFormat(a));
+      if (premDiff !== 0) return premDiff;
       const brDiff = (b.abr ?? b.tbr ?? 0) - (a.abr ?? a.tbr ?? 0);
       if (brDiff !== 0) return brDiff;
       return (getFormatSize(b) ?? 0) - (getFormatSize(a) ?? 0);

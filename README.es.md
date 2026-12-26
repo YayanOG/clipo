@@ -8,7 +8,7 @@
 
 **Un descargador de escritorio rápido y nativo con Material 3 impulsado por `yt-dlp`, `FFmpeg` y `aria2c`.**
 
-[![Version](https://img.shields.io/badge/Version-v0.1.4-1a73e8?style=flat-square)](https://github.com/YayanOG/clipo/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v0.1.5-1a73e8?style=flat-square)](https://github.com/YayanOG/clipo/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React + TypeScript](https://img.shields.io/badge/React_%2B_TypeScript-18_%2F_5.6-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
@@ -99,9 +99,9 @@ Los binarios precompilados para **Windows x64** están disponibles en [GitHub Re
 
 | Paquete | Archivo | Descripción |
 | :--- | :--- | :--- |
-| **Instalador NSIS** *(Recomendado)* | `Clipo_0.1.4_x64-setup.exe` | Instalador ligero con acceso directo en el Menú Inicio y desinstalador. |
-| **Instalador MSI** | `Clipo_0.1.4_x64_en-US.msi` | Paquete estándar de Windows Installer (`.msi`) para despliegues automatizados o empresariales. |
-| **Paquete Portable** | `Clipo_0.1.4_x64-portable.zip` | Archivo portable independiente (`clipo.exe` + `WebView2Loader.dll`): no requiere instalación. |
+| **Instalador NSIS** *(Recomendado)* | `Clipo_0.1.5_x64-setup.exe` | Instalador ligero con acceso directo en el Menú Inicio y desinstalador. |
+| **Instalador MSI** | `Clipo_0.1.5_x64_en-US.msi` | Paquete estándar de Windows Installer (`.msi`) para despliegues automatizados o empresariales. |
+| **Paquete Portable** | `Clipo_0.1.5_x64-portable.zip` | Archivo portable independiente (`clipo.exe` + `WebView2Loader.dll`): no requiere instalación. |
 
 En el primer inicio, Clipo verifica si `yt-dlp`, `FFmpeg`, `FFprobe` y `aria2c` están presentes y permite instalar o actualizar cualquier herramienta faltante directamente desde la aplicación.
 

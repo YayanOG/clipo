@@ -17,6 +17,7 @@ import {
   getFormatSize,
   getResolutionLabel,
   hasDistinctAudioLanguages,
+  isPremiumFormat,
   pickBestStreamPerLanguage,
   shortCodec,
   sortAudioFormats,
@@ -1124,8 +1125,10 @@ export function DownloadConfigurator({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[200px] overflow-y-auto pr-0.5">
                     {videoFormats.slice(0, 30).map((f) => {
                       const selected = videoFormatId === f.formatId;
+                      const premium = isPremiumFormat(f);
                       const size = getFormatSize(f);
                       const codec = shortCodec(f.vcodec);
+                      const videoBitrate = Math.round(f.tbr ?? f.vbr ?? 0);
                       return (
                         <button
                           key={f.formatId}
@@ -1134,14 +1137,26 @@ export function DownloadConfigurator({
                           className={`text-left p-2.5 rounded-2xl border transition-all flex flex-col gap-1 ${
                             selected
                               ? "bg-primary-container/70 border-primary text-on-primary-container ring-1 ring-primary/40"
+                              : premium
+                              ? "bg-tertiary-container/35 border-tertiary/60 hover:bg-tertiary-container/55 text-on-surface ring-1 ring-tertiary/25"
                               : "bg-surface-container border-outline-variant/50 hover:bg-surface-container-high text-on-surface"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs sm:text-sm font-bold truncate">
-                              {getResolutionLabel(f)}
+                            <span className="text-xs sm:text-sm font-bold truncate inline-flex items-center gap-1.5 min-w-0">
+                              <span className="truncate">{getResolutionLabel(f)}</span>
+                              {premium && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-tertiary text-on-tertiary text-[10px] font-bold shrink-0">
+                                  <Icon name="workspace_premium" filled size={12} />
+                                  <span>
+                                    {f.height
+                                      ? `${f.height}p Premium`
+                                      : t.configurator.premiumBadge}
+                                  </span>
+                                </span>
+                              )}
                             </span>
-                            <span className="text-[11px] font-mono font-semibold opacity-75">
+                            <span className="text-[11px] font-mono font-semibold opacity-75 shrink-0">
                               {formatBytes(size)}
                             </span>
                           </div>
@@ -1157,6 +1172,11 @@ export function DownloadConfigurator({
                             {f.fps && f.fps >= 24 && (
                               <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/90 text-on-surface-variant text-[10px] font-semibold">
                                 {Math.round(f.fps)} FPS
+                              </span>
+                            )}
+                            {premium && videoBitrate > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-tertiary-container text-on-tertiary-container text-[10px] font-mono font-bold">
+                                {videoBitrate} kbps
                               </span>
                             )}
                             <span className="px-1.5 py-0.5 rounded bg-surface-container-highest/60 text-on-surface-variant text-[10px] font-mono">
@@ -1240,6 +1260,7 @@ export function DownloadConfigurator({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-0.5">
                     {audioFormats.slice(0, 40).map((f) => {
                       const selected = audioFormatIds.includes(f.formatId);
+                      const premium = isPremiumFormat(f);
                       const size = getFormatSize(f);
                       const codec = shortCodec(f.acodec);
                       const langLabel = getAudioLanguageLabel(f, language);
@@ -1251,6 +1272,8 @@ export function DownloadConfigurator({
                           className={`text-left p-2.5 rounded-2xl border transition-all flex items-start gap-2.5 ${
                             selected
                               ? "bg-primary-container/70 border-primary text-on-primary-container ring-1 ring-primary/40"
+                              : premium
+                              ? "bg-tertiary-container/35 border-tertiary/60 hover:bg-tertiary-container/55 text-on-surface ring-1 ring-tertiary/25"
                               : "bg-surface-container border-outline-variant/50 hover:bg-surface-container-high text-on-surface"
                           }`}
                         >
@@ -1270,10 +1293,16 @@ export function DownloadConfigurator({
                           />
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold truncate">
-                                {Math.round(f.abr ?? f.tbr ?? 0) || "?"} kbps
+                              <span className="text-xs font-bold truncate inline-flex items-center gap-1 min-w-0">
+                                <span>{Math.round(f.abr ?? f.tbr ?? 0) || "?"} kbps</span>
+                                {premium && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-tertiary text-on-tertiary text-[10px] font-bold shrink-0">
+                                    <Icon name="workspace_premium" filled size={11} />
+                                    <span>{t.configurator.premiumAudioBadge}</span>
+                                  </span>
+                                )}
                               </span>
-                              <span className="text-[10px] font-mono opacity-75">
+                              <span className="text-[10px] font-mono opacity-75 shrink-0">
                                 {formatBytes(size)}
                               </span>
                             </div>

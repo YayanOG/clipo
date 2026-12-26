@@ -68,6 +68,7 @@ export interface MediaFormat {
   audioChannels?: number | null;
   asr?: number | null;
   audioTrack?: string | null;
+  isPremium?: boolean;
 }
 
 export interface MediaChapter {
@@ -113,7 +114,12 @@ export type DownloadMode = "video" | "audio" | "command";
 
 export type DownloadEngine = "auto" | "native" | "aria2c";
 
-export type QueuePhase = "preparing" | "downloading" | "muxing";
+export type QueuePhase =
+  | "preparing"
+  | "downloading"
+  | "muxing"
+  | "converting_audio"
+  | "embedding";
 
 export type QueueStatus =
   | "queued"
@@ -178,6 +184,7 @@ export interface QueueItem {
   mode: DownloadMode;
   status: QueueStatus;
   phase?: QueuePhase | null;
+  phaseStartedAt?: string | null;
   percent: number;
   speed: string | null;
   eta: string | null;
@@ -196,6 +203,7 @@ export interface QueueProgressEvent {
   id: string;
   status: QueueStatus;
   phase?: QueuePhase | null;
+  phaseStartedAt?: string | null;
   percent: number;
   speed: string | null;
   eta: string | null;
@@ -276,6 +284,7 @@ export interface AppSettings {
   clipboardAutoDetect: boolean;
   checkUpdatesOnStartup: boolean;
   startupUpdateChoiceAsked: boolean;
+  youtubePremiumIosExperimental: boolean; // default false
 }
 
 export interface CookieProfileInfo {
@@ -359,6 +368,7 @@ Re-export all models from `pub mod models;` via `pub use models::*;`.
 - `pub struct Extractor`
   - `pub fn new(binaries: Arc<BinaryManager>) -> Self`
   - `pub async fn extract_metadata(&self, url: &str, cookies_file: Option<&str>, cookies_from_browser: Option<&str>) -> anyhow::Result<MediaMetadata>`
+  - `pub async fn extract_metadata_with_settings(&self, url: &str, cookies_file: Option<&str>, cookies_from_browser: Option<&str>, settings: &AppSettings) -> anyhow::Result<MediaMetadata>`
   - `pub async fn search(&self, query: &str, provider: Option<&str>, limit: u32) -> anyhow::Result<MediaMetadata>`
 - `pub fn build_ytdlp_args(req: &EnqueueRequest, binaries: &BinaryManager, default_output_dir: &Path, is_resume: bool) -> Vec<String>`
 - `pub fn preview_command(req: &EnqueueRequest, binaries: &BinaryManager, default_output_dir: &Path) -> String`
