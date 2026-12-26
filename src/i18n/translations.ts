@@ -11,11 +11,13 @@ export interface Translations {
     settings: string;
     expandNav: string;
     collapseNav: string;
+    primaryNav: string;
   };
   common: {
     pasteLink: string;
     cancel: string;
     close: string;
+    dismissNotification: string;
     save: string;
     delete: string;
     edit: string;
@@ -189,6 +191,9 @@ export interface Translations {
     noLogsYet: string;
     emptyTitle: string;
     emptyDesc: string;
+    filterEmptyTitle: string;
+    filterEmptyDesc: string;
+    showAllFilter: string;
     goHome: string;
     clearedCount: string;
     speed: string;
@@ -375,11 +380,13 @@ const ES: Translations = {
     settings: "Ajustes",
     expandNav: "Expandir barra lateral",
     collapseNav: "Contraer barra lateral",
+    primaryNav: "Navegación principal",
   },
   common: {
     pasteLink: "Pegar enlace",
     cancel: "Cancelar",
     close: "Cerrar",
+    dismissNotification: "Cerrar notificación",
     save: "Guardar",
     delete: "Eliminar",
     edit: "Editar",
@@ -563,6 +570,9 @@ const ES: Translations = {
     noLogsYet: "Esperando salida de yt-dlp...",
     emptyTitle: "Tu cola está vacía",
     emptyDesc: "Las descargas activas, pausadas y recientes aparecerán aquí en tiempo real.",
+    filterEmptyTitle: "No hay descargas en este filtro",
+    filterEmptyDesc: "Prueba cambiando a otra categoría o mostrando toda la cola.",
+    showAllFilter: "Ver todo",
     goHome: "Ir a Inicio",
     clearedCount: "descargas limpiadas",
     speed: "Velocidad",
@@ -749,11 +759,13 @@ const EN: Translations = {
     settings: "Settings",
     expandNav: "Expand sidebar",
     collapseNav: "Collapse sidebar",
+    primaryNav: "Primary navigation",
   },
   common: {
     pasteLink: "Paste link",
     cancel: "Cancel",
     close: "Close",
+    dismissNotification: "Dismiss notification",
     save: "Save",
     delete: "Delete",
     edit: "Edit",
@@ -937,6 +949,9 @@ const EN: Translations = {
     noLogsYet: "Waiting for yt-dlp output...",
     emptyTitle: "Your queue is empty",
     emptyDesc: "Active, paused, and recent downloads will appear here in real time.",
+    filterEmptyTitle: "No downloads match this filter",
+    filterEmptyDesc: "Try another category or show all queued items.",
+    showAllFilter: "Show all",
     goHome: "Go to Home",
     clearedCount: "items cleared",
     speed: "Speed",

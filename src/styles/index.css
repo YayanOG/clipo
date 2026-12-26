@@ -914,6 +914,12 @@ input[type="range"] {
   accent-color: var(--md-sys-color-primary);
 }
 
+/* Native WebView2 <select> dropdown option contrast across Light, Dark & AMOLED */
+select option {
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+}
+
 /* Focus rings */
 :focus-visible {
   outline: 2px solid var(--md-sys-color-primary);

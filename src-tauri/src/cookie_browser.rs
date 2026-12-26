@@ -131,6 +131,7 @@ pub async fn extract_cookie_browser_session(
         .map_err(|e| format!("Cookie extraction task failed: {e}"))?
         .map_err(|e| format!("Failed to read cookies from WebView2: {e}"))?;
 
+    let now_unix = chrono::Utc::now().timestamp();
     let entries: Vec<CookieEntryInput> = raw_cookies
         .into_iter()
         .filter_map(|c| {
@@ -138,10 +139,16 @@ pub async fn extract_cookie_browser_session(
             let path = c.path().unwrap_or("/").to_string();
             let secure = c.secure().unwrap_or(false);
             let http_only = c.http_only().unwrap_or(false);
-            let expiry = c
-                .expires_datetime()
-                .map(|dt| dt.unix_timestamp().max(0) as u64)
-                .unwrap_or(0);
+            let expiry = match c.expires_datetime() {
+                Some(dt) => {
+                    let ts = dt.unix_timestamp();
+                    if ts > 0 && ts <= now_unix {
+                        return None;
+                    }
+                    ts.max(0) as u64
+                }
+                None => 0,
+            };
             let include_subdomains = domain.starts_with('.');
             Some(CookieEntryInput {
                 domain,

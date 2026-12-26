@@ -234,21 +234,43 @@ export function QueueView({
 
       {/* Queue List */}
       {filtered.length === 0 ? (
-        <section className="rounded-[28px] bg-surface-container-low border border-outline-variant/45 px-6 py-14 text-center flex flex-col items-center gap-3">
-          <div className="w-16 h-16 rounded-[22px] bg-secondary-container text-on-secondary-container flex items-center justify-center">
-            <Icon name="downloading" size={32} />
-          </div>
-          <h2 className="text-lg font-bold text-on-surface">{t.queue.emptyTitle}</h2>
-          <p className="text-sm text-on-surface-variant max-w-sm">{t.queue.emptyDesc}</p>
-          <button
-            type="button"
-            onClick={onGoHome}
-            className="mt-2 h-10 px-5 rounded-full bg-primary text-on-primary text-sm font-bold inline-flex items-center gap-2 hover:brightness-105 transition-all"
-          >
-            <Icon name="home" size={18} />
-            <span>{t.queue.goHome}</span>
-          </button>
-        </section>
+        items.length === 0 ? (
+          <section className="rounded-[28px] bg-surface-container-low border border-outline-variant/45 px-6 py-14 text-center flex flex-col items-center gap-3">
+            <div className="w-16 h-16 rounded-[22px] bg-secondary-container text-on-secondary-container flex items-center justify-center">
+              <Icon name="downloading" size={32} />
+            </div>
+            <h2 className="text-lg font-bold text-on-surface">{t.queue.emptyTitle}</h2>
+            <p className="text-sm text-on-surface-variant max-w-sm">{t.queue.emptyDesc}</p>
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="mt-2 h-10 px-5 rounded-full bg-primary text-on-primary text-sm font-bold inline-flex items-center gap-2 hover:brightness-105 transition-all"
+            >
+              <Icon name="home" size={18} />
+              <span>{t.queue.goHome}</span>
+            </button>
+          </section>
+        ) : (
+          <section className="rounded-[28px] bg-surface-container-low border border-outline-variant/45 px-6 py-14 text-center flex flex-col items-center gap-3">
+            <div className="w-16 h-16 rounded-[22px] bg-surface-container-highest text-on-surface-variant flex items-center justify-center">
+              <Icon name="filter_list_off" size={32} />
+            </div>
+            <h2 className="text-lg font-bold text-on-surface">
+              {t.queue.filterEmptyTitle}
+            </h2>
+            <p className="text-sm text-on-surface-variant max-w-sm">
+              {t.queue.filterEmptyDesc}
+            </p>
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="mt-2 h-10 px-5 rounded-full bg-secondary-container text-on-secondary-container text-sm font-bold inline-flex items-center gap-2 hover:brightness-95 transition-all"
+            >
+              <Icon name="clear_all" size={18} />
+              <span>{t.queue.showAllFilter}</span>
+            </button>
+          </section>
+        )
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {filtered.map((item) => {
@@ -261,7 +283,30 @@ export function QueueView({
             const elapsedText = isPostProcessing
               ? formatElapsed(item.phaseStartedAt || item.updatedAt, nowMs)
               : "";
-            const pct = Math.min(100, Math.max(0, item.percent || 0));
+            const rawPercent = item.percent || 0;
+            const pct =
+              item.status === "completed"
+                ? 100
+                : item.status === "failed"
+                ? item.downloadedBytes <= 0 || rawPercent >= 100
+                  ? 0
+                  : Math.min(99.0, Math.max(0, rawPercent))
+                : Math.min(99.9, Math.max(0, rawPercent));
+            const isFailedFullCollision =
+              item.status === "failed" &&
+              item.totalBytes != null &&
+              item.downloadedBytes >= item.totalBytes;
+            const showFailedZeroBytes =
+              isFailedFullCollision &&
+              rawPercent >= 100 &&
+              item.downloadedBytes > 0;
+            const bytesLabel = showFailedZeroBytes
+              ? formatBytes(0)
+              : `${formatBytes(item.downloadedBytes)}${
+                  item.totalBytes && !isFailedFullCollision
+                    ? ` / ${formatBytes(item.totalBytes)}`
+                    : ""
+                }`;
             const logOpen = Boolean(expandedLogs[item.id]);
             const modeIcon =
               item.mode === "audio"
@@ -316,11 +361,26 @@ export function QueueView({
                     {/* Progress Stats */}
                     <div className="pt-1 space-y-1.5">
                       {isPostProcessing ? (
-                        <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
+                        <div
+                          className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar"
+                          role="progressbar"
+                          aria-label={item.title}
+                        />
                       ) : item.status === "running" && pct <= 0 ? (
-                        <div className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar" />
+                        <div
+                          className="w-full h-2 rounded-full bg-surface-container-highest clipo-indeterminate-bar"
+                          role="progressbar"
+                          aria-label={item.title}
+                        />
                       ) : (
-                        <div className="w-full h-2 rounded-full bg-surface-container-highest overflow-hidden">
+                        <div
+                          className="w-full h-2 rounded-full bg-surface-container-highest overflow-hidden"
+                          role="progressbar"
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(pct)}
+                          aria-label={item.title}
+                        >
                           <div
                             className={`h-full rounded-full transition-[width] duration-200 ${
                               item.status === "failed"
@@ -331,7 +391,7 @@ export function QueueView({
                                 ? "bg-tertiary"
                                 : "bg-primary"
                             }`}
-                            style={{ width: `${item.status === "completed" ? 100 : pct}%` }}
+                            style={{ width: `${pct}%` }}
                           />
                         </div>
                       )}
@@ -339,15 +399,10 @@ export function QueueView({
                         <span className="font-bold text-on-surface">
                           {isPostProcessing && postBadge
                             ? `${postBadge.label} • ${elapsedText}`
-                            : item.status === "completed"
-                            ? "100.0%"
                             : `${pct.toFixed(1)}%`}
                         </span>
                         <span className="flex flex-wrap items-center gap-2">
-                          <span>
-                            {formatBytes(item.downloadedBytes)}
-                            {item.totalBytes ? ` / ${formatBytes(item.totalBytes)}` : ""}
-                          </span>
+                          <span>{bytesLabel}</span>
                           {item.speed && !isPostProcessing && <span>• {item.speed}</span>}
                           {item.eta && !isPostProcessing && (
                             <span>

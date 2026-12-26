@@ -232,6 +232,20 @@ impl BinaryManager {
             }
         }
 
+        if let Ok(mut entries) = tokio::fs::read_dir(&self.bin_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                {
+                    let _ = tokio::fs::remove_file(&path).await;
+                }
+            }
+        }
+
         if !errors.is_empty() {
             return Err(anyhow!(
                 "Failed to install/update binaries: {}",

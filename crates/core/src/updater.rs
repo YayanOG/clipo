@@ -252,9 +252,10 @@ pub fn select_windows_asset(
     (None, UpdateAssetKind::ReleasePage)
 }
 
-fn sha256_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)\b([0-9a-f]{64})\b").expect("valid sha256 regex"))
+fn sha256_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b([0-9a-f]{64})\b").ok())
+        .as_ref()
 }
 
 pub fn extract_sha256_for_asset(body: &str, asset_name: &str) -> Option<String> {
@@ -262,10 +263,11 @@ pub fn extract_sha256_for_asset(body: &str, asset_name: &str) -> Option<String> 
     if target.is_empty() {
         return None;
     }
+    let re = sha256_regex()?;
 
     for line in body.lines() {
         if line.to_ascii_lowercase().contains(&target) {
-            if let Some(caps) = sha256_regex().captures(line) {
+            if let Some(caps) = re.captures(line) {
                 return Some(caps[1].to_ascii_lowercase());
             }
         }
@@ -431,7 +433,39 @@ impl AppUpdater {
             .await
             .context("Failed to parse GitHub Releases API JSON")?;
 
-        parse_release_response(release, CURRENT_VERSION, detect_is_portable())
+        let sha256sums_url = release
+            .assets
+            .iter()
+            .find(|a| {
+                a.name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                    && a.size.unwrap_or(0) <= 65536
+                    && validate_asset_url(&a.browser_download_url).is_ok()
+            })
+            .map(|a| a.browser_download_url.clone());
+
+        let mut info = parse_release_response(release, CURRENT_VERSION, detect_is_portable())?;
+        if info.expected_sha256.is_none() {
+            if let (Some(asset_name), Some(sums_url)) = (info.asset_name.as_deref(), sha256sums_url)
+            {
+                if let Ok(sums_resp) = self
+                    .api_client
+                    .get(&sums_url)
+                    .header(reqwest::header::USER_AGENT, USER_AGENT)
+                    .send()
+                    .await
+                {
+                    if sums_resp.status().is_success()
+                        && sums_resp.content_length().unwrap_or(0) <= 65536
+                    {
+                        if let Ok(text) = sums_resp.text().await {
+                            info.expected_sha256 = extract_sha256_for_asset(&text, asset_name);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(info)
     }
 
     pub async fn download_update<F>(

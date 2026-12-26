@@ -213,6 +213,11 @@ export interface QueueProgressEvent {
   line: string | null;
   errorMessage: string | null;
 }
+```
+
+> **Progress Invariant (`QueueItem` / `QueueProgressEvent`):** `percent` is strictly `< 100.0` while `status !== "completed"` (`0.0` when `status === "failed"` with zero media stream bytes downloaded; `100.0` exclusively when `status === "completed"`). Auxiliary thumbnail and subtitle downloads never drive video progress.
+
+```ts
 
 export interface HistoryItem {
   id: string;

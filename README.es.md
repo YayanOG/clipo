@@ -8,7 +8,7 @@
 
 **Un descargador de escritorio rápido y nativo con Material 3 impulsado por `yt-dlp`, `FFmpeg` y `aria2c`.**
 
-[![Version](https://img.shields.io/badge/Version-v0.1.5-1a73e8?style=flat-square)](https://github.com/YayanOG/clipo/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v0.1.6-1a73e8?style=flat-square)](https://github.com/YayanOG/clipo/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React + TypeScript](https://img.shields.io/badge/React_%2B_TypeScript-18_%2F_5.6-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
@@ -34,13 +34,15 @@ Tanto si buscas una descarga rápida en MP4 o FLAC como recorte preciso de segme
 | Característica | Descripción |
 | :--- | :--- |
 | **Material 3 1:1 y AMOLED + 7 paletas** | Sistema de superficies tonales fiel a Material 3 con modos `Claro`, `Oscuro`, `AMOLED` y `Sistema`, además de 7 paletas de acento (`blue`, `red`, `green`, `purple`, `yellow`, `orange`, `monochrome`). |
-| **Selector Modular Video + Multi-Audio + Subtítulos** | Combina cualquier pista de video (VP9/AV1/H.264) con uno, varios o todos los doblajes de audio (`--audio-multistreams`), recodificación opcional a AAC para compatibilidad MP4 y subtítulos incrustados o externos independientes (`srt`/`vtt`/`ass`). |
+| **Video Modular + Doblajes Multi-Audio + Subtítulos** | Combina cualquier pista de video (VP9/AV1/H.264) con uno, varios o todos los doblajes de audio (`--audio-multistreams`), recodificación opcional a AAC para compatibilidad MP4 y subtítulos incrustados o externos independientes (`srt`/`vtt`/`ass`). |
+| **Detección y Extracción 1080p Premium** | Detección y extracción aislada opcional de streams 1080p Premium (Enhanced Bitrate) en YouTube, sin afectar ni romper nunca los formatos normales. |
+| **Autorrecuperación Inteligente HTTP 403 (YouTube)** | Elige entre `Automático` (fragmentos nativos concurrentes para YouTube/streams y `aria2c` para enlaces directos), `yt-dlp nativo` o `aria2c` (`1–16` fragmentos), con recuperación automática ante HTTP 403 en YouTube (evita duplicados HTTPS `visionos` rotos + fallback automático con limpieza de caché). |
 | **Cola Concurrente con Pausar / Reanudar / Cancelar** | Descargas paralelas configurables con velocidad en tiempo real, ETA, progreso determinado, estado de unión (muxing), bytes descargados, registros recientes y persistencia en SQLite entre reinicios. |
-| **Motor de Descarga Inteligente y Bandeja del Sistema** | Elige entre `Automático` (fragmentos nativos concurrentes para YouTube/streams y `aria2c` para enlaces directos), `yt-dlp nativo` o `aria2c`, ajusta los fragmentos concurrentes (`1–16`) y minimiza a la bandeja del sistema al cerrar con descargas activas. |
+| **Descargas en Segundo Plano en Bandeja del Sistema** | Opción para minimizar a la bandeja del sistema al cerrar la ventana mientras las descargas activas continúan en segundo plano. |
 | **Vista Previa CLI y Plantillas de Comandos** | Revisa el comando exacto de `yt-dlp` antes de encolar, o crea, guarda y reutiliza plantillas personalizadas y argumentos adicionales. |
-| **Navegador Interno de Cookies, Recorte y SponsorBlock** | Inicia sesión en una ventana WebView2 aislada para exportar perfiles `cookies.txt` (Netscape) de forma segura (nunca registrados en logs), importa archivos manuales o lee de navegadores del sistema, recorta por timestamps y elimina segmentos SponsorBlock. |
+| **Navegador Aislado de Cookies WebView2, Recorte y SponsorBlock** | Inicia sesión en una ventana WebView2 aislada para exportar perfiles `cookies.txt` (Netscape) de forma segura (nunca registrados en logs), importa archivos manuales o lee de navegadores del sistema, recorta por timestamps y elimina segmentos SponsorBlock. |
 | **Binarios Autogestionados** | Comprueba, descarga, extrae y actualiza automáticamente `yt-dlp`, `FFmpeg`, `FFprobe` y `aria2c`, o reutiliza los que ya estén instalados en tu `PATH`. |
-| **Actualizador Integrado (GitHub Releases)** | Elección en el primer arranque, interruptor en Ajustes para activar/desactivar la verificación automática, comprobación manual, notas de cambio, verificación SHA-256 y descarga/instalación desde la app. |
+| **Actualizador Integrado SHA-256 (GitHub Releases)** | Elección en el primer arranque, interruptor en Ajustes para activar/desactivar la verificación automática, comprobación manual, notas de cambio, verificación SHA-256 y descarga/instalación desde la app. |
 | **Arrastrar y Soltar + Pegado Rápido `Ctrl+V`** | Arrastra enlaces sobre la ventana, pega en cualquier lugar con `Ctrl+V` o activa la detección automática del portapapeles para comenzar al instante. |
 | **Bilingüe ES / EN** | Cambio instantáneo entre español e inglés en navegación, ajustes y mensajes de estado. |
 
@@ -99,9 +101,9 @@ Los binarios precompilados para **Windows x64** están disponibles en [GitHub Re
 
 | Paquete | Archivo | Descripción |
 | :--- | :--- | :--- |
-| **Instalador NSIS** *(Recomendado)* | `Clipo_0.1.5_x64-setup.exe` | Instalador ligero con acceso directo en el Menú Inicio y desinstalador. |
-| **Instalador MSI** | `Clipo_0.1.5_x64_en-US.msi` | Paquete estándar de Windows Installer (`.msi`) para despliegues automatizados o empresariales. |
-| **Paquete Portable** | `Clipo_0.1.5_x64-portable.zip` | Archivo portable independiente (`clipo.exe` + `WebView2Loader.dll`): no requiere instalación. |
+| **Instalador NSIS** *(Recomendado)* | `Clipo_0.1.6_x64-setup.exe` | Instalador ligero con acceso directo en el Menú Inicio y desinstalador. |
+| **Instalador MSI** | `Clipo_0.1.6_x64_en-US.msi` | Paquete estándar de Windows Installer (`.msi`) para despliegues automatizados o empresariales. |
+| **Paquete Portable** | `Clipo_0.1.6_x64-portable.zip` | Archivo portable independiente (`clipo.exe` + `WebView2Loader.dll`): no requiere instalación. |
 
 En el primer inicio, Clipo verifica si `yt-dlp`, `FFmpeg`, `FFprobe` y `aria2c` están presentes y permite instalar o actualizar cualquier herramienta faltante directamente desde la aplicación.
 

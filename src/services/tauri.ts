@@ -38,7 +38,7 @@ const DEFAULT_BROWSER_SETTINGS: AppSettings = {
   themeMode: "system",
   accentColor: "blue",
   language: "es",
-  filenameTemplate: "%(title)s.%(ext)s",
+  filenameTemplate: "%(title)s [%(id)s].%(ext)s",
   defaultVideoContainer: "mp4",
   defaultAudioContainer: "mp3",
   embedMetadata: true,

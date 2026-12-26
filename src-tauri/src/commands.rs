@@ -195,6 +195,12 @@ pub async fn update_settings(
         .queue
         .set_max_concurrent(settings.max_concurrent.clamp(1, 10))
         .await;
+    if let Ok(mut lang_guard) = state.tray.language.lock() {
+        *lang_guard = settings.language;
+    }
+    let (open_label, quit_label) = crate::tray_labels(settings.language);
+    let _ = state.tray.open_item.set_text(open_label);
+    let _ = state.tray.quit_item.set_text(quit_label);
     Ok(settings)
 }
 
@@ -303,8 +309,10 @@ pub async fn download_and_install_update(
         .is_quitting
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let app_to_exit = app.clone();
+    let queue = state.queue.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        queue.shutdown_all_processes().await;
         app_to_exit.exit(0);
     });
 

@@ -117,7 +117,12 @@ pub fn format_netscape_cookies(entries: &[CookieEntryInput]) -> String {
         }
     }
 
+    let now_unix = Utc::now().timestamp().max(0) as u64;
+
     for entry in ordered {
+        if entry.expiry > 0 && entry.expiry <= now_unix {
+            continue;
+        }
         let raw_domain = sanitize_field(entry.domain.trim());
         let clean_domain = raw_domain.trim_start_matches("#HttpOnly_");
         let include_subdomains = if entry.include_subdomains || clean_domain.starts_with('.') {
@@ -171,10 +176,22 @@ pub fn inspect_netscape_content(content: &str) -> (usize, Vec<String>) {
             Some(d) => d.trim(),
             None => continue,
         };
-        let _sub = parts.next();
-        let _path = parts.next();
-        let _secure = parts.next();
-        let _expiry = parts.next();
+        let sub = match parts.next() {
+            Some(s) => s.trim(),
+            None => continue,
+        };
+        let _path = match parts.next() {
+            Some(p) => p,
+            None => continue,
+        };
+        let secure = match parts.next() {
+            Some(s) => s.trim(),
+            None => continue,
+        };
+        let expiry = match parts.next() {
+            Some(e) => e.trim(),
+            None => continue,
+        };
         let name = match parts.next() {
             Some(n) => n.trim(),
             None => continue,
@@ -183,6 +200,16 @@ pub fn inspect_netscape_content(content: &str) -> (usize, Vec<String>) {
             Some(v) => v,
             None => continue,
         };
+
+        if !sub.eq_ignore_ascii_case("TRUE") && !sub.eq_ignore_ascii_case("FALSE") {
+            continue;
+        }
+        if !secure.eq_ignore_ascii_case("TRUE") && !secure.eq_ignore_ascii_case("FALSE") {
+            continue;
+        }
+        if expiry.parse::<u64>().is_err() {
+            continue;
+        }
 
         if domain.is_empty() || name.is_empty() {
             continue;
@@ -503,6 +530,52 @@ mod tests {
         delete_cookie_profile_in(&temp_dir, "yt-main").unwrap();
         let after_delete = list_cookie_profiles_in(&temp_dir, None).unwrap();
         assert_eq!(after_delete.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn omits_expired_cookies_and_keeps_session_and_future() {
+        let mut entries = sample_entries();
+        entries.push(CookieEntryInput {
+            domain: ".youtube.com".to_string(),
+            include_subdomains: true,
+            path: "/".to_string(),
+            secure: true,
+            http_only: true,
+            expiry: 1_000_000_000, // expired (2001)
+            name: "OLD_SID".to_string(),
+            value: "expired_secret".to_string(),
+        });
+
+        let formatted = format_netscape_cookies(&entries);
+        assert!(!formatted.contains("OLD_SID"));
+        assert!(!formatted.contains("expired_secret"));
+        assert!(formatted.contains("SID\tsuper_secret_val_updated"));
+        assert!(formatted.contains("PREF\tf4=4000000"));
+        let (count, _) = inspect_netscape_content(&formatted);
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn rejects_malformed_non_netscape_tsv() {
+        let bad_tsv = "col1\tcol2\tcol3\tcol4\tcol5\tcol6\tcol7\n\
+                       .example.com\tMAYBE\t/\tTRUE\t0\ta\tb\n\
+                       .example.com\tTRUE\t/\tNOPE\t0\ta\tb\n\
+                       .example.com\tTRUE\t/\tTRUE\t-5\ta\tb\n\
+                       .example.com\tTRUE\t/\tTRUE\tnotanumber\ta\tb\n";
+        let (count, domains) = inspect_netscape_content(bad_tsv);
+        assert_eq!(count, 0);
+        assert!(domains.is_empty());
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("clipo-cookie-bad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let src_path = temp_dir.join("not_cookies.tsv");
+        std::fs::write(&src_path, bad_tsv).unwrap();
+
+        let err = import_cookie_file_in(&temp_dir, &src_path, Some("Bad"), None);
+        assert!(err.is_err());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

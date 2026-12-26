@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 
-pub const PROGRESS_TEMPLATE: &str = "download:CLIPO_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s";
+pub const PROGRESS_TEMPLATE: &str = "download:CLIPO_PROG|%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.filename)s";
 pub const AFTER_MOVE_TEMPLATE: &str = "after_move:CLIPO_FILE|%(filepath)s";
 const DEFAULT_FILENAME_TEMPLATE: &str = "%(title)s [%(id)s].%(ext)s";
 const ARIA2C_DOWNLOADER_ARGS: &str = "aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=1 --console-log-level=notice";
@@ -118,6 +118,64 @@ pub fn is_youtube_url(url: &str) -> bool {
         || host.ends_with(".youtu.be")
 }
 
+fn is_youtube_premium_format_id(format_id: &str) -> bool {
+    let base_id = format_id
+        .split(['-', '.'])
+        .next()
+        .unwrap_or(format_id)
+        .trim();
+    matches!(
+        base_id,
+        "356" | "616" | "617" | "712" | "721" | "141" | "774"
+    )
+}
+
+fn selector_targets_youtube_premium(selector: &str) -> bool {
+    selector
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '+' | '/' | ',' | '"' | '\'' | '(' | ')')
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(is_youtube_premium_format_id)
+}
+
+fn custom_args_target_youtube_premium(raw: &str) -> bool {
+    let tokens = tokenize_args(raw);
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if tok == "-f" || tok == "--format" {
+            if let Some(next) = tokens.get(i + 1) {
+                if selector_targets_youtube_premium(next) {
+                    return true;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = tok.strip_prefix("--format=") {
+            if selector_targets_youtube_premium(rest) {
+                return true;
+            }
+        } else if !tok.starts_with("--") {
+            if let Some(after_f) = tok.strip_prefix("-f").filter(|s| !s.is_empty()) {
+                let rest = after_f.strip_prefix('=').unwrap_or(after_f);
+                if selector_targets_youtube_premium(rest) {
+                    return true;
+                }
+            } else if !tok.starts_with('-')
+                && tok.contains('+')
+                && selector_targets_youtube_premium(tok)
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Returns `true` when a format represents a YouTube Premium / enhanced bitrate stream.
 pub fn is_youtube_premium_format(
     format_id: &str,
@@ -132,15 +190,59 @@ pub fn is_youtube_premium_format(
     }
 
     if is_youtube {
-        let base_id = format_id
-            .split(['-', '.'])
-            .next()
-            .unwrap_or(format_id)
-            .trim();
-        return matches!(base_id, "356" | "616" | "712" | "721" | "141" | "774");
+        return is_youtube_premium_format_id(format_id);
     }
 
     false
+}
+
+/// Returns `true` if a download request explicitly targets a YouTube Premium format ID.
+pub fn request_targets_youtube_premium(req: &EnqueueRequest) -> bool {
+    if !is_youtube_url(&req.url) {
+        return false;
+    }
+
+    if req
+        .video_format_id
+        .as_deref()
+        .is_some_and(|id| is_youtube_premium_format(id, None, true))
+    {
+        return true;
+    }
+
+    if req
+        .audio_format_ids
+        .iter()
+        .any(|id| is_youtube_premium_format(id, None, true))
+    {
+        return true;
+    }
+
+    if req
+        .format_selector
+        .as_deref()
+        .is_some_and(selector_targets_youtube_premium)
+    {
+        return true;
+    }
+
+    req.custom_args
+        .as_deref()
+        .is_some_and(custom_args_target_youtube_premium)
+}
+
+fn has_extractor_args(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a == "--extractor-args" || a.starts_with("--extractor-args="))
+}
+
+fn has_cookie_args(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "--cookies"
+            || a.starts_with("--cookies=")
+            || a == "--cookies-from-browser"
+            || a.starts_with("--cookies-from-browser=")
+    })
 }
 
 /// Appends experimental `ios` player client args to expose 1080p Premium formats when no cookies are configured.
@@ -155,10 +257,36 @@ pub fn append_youtube_premium_experimental_args(
         && is_youtube_url(url)
         && non_empty(cookies_file).is_none()
         && non_empty(cookies_from_browser).is_none()
-        && !args.iter().any(|a| a == "--extractor-args")
+        && !has_extractor_args(args)
     {
         args.push("--extractor-args".to_string());
         args.push("youtube:player_client=default,ios;formats=missing_pot".to_string());
+    }
+}
+
+/// Appends YouTube client flags tailored for downloads:
+/// - Only enables experimental `ios;formats=missing_pot` when the request explicitly targets a Premium format.
+/// - Otherwise excludes `visionos` when a JS runtime is available to avoid broken `c=VISIONOS` HTTPS duplicates.
+pub fn append_youtube_download_client_args(
+    args: &mut Vec<String>,
+    req: &EnqueueRequest,
+    binaries: &BinaryManager,
+) {
+    if !is_youtube_url(&req.url)
+        || non_empty(req.cookies_file.as_deref()).is_some()
+        || non_empty(req.cookies_from_browser.as_deref()).is_some()
+        || has_cookie_args(args)
+        || has_extractor_args(args)
+    {
+        return;
+    }
+
+    if request_targets_youtube_premium(req) {
+        args.push("--extractor-args".to_string());
+        args.push("youtube:player_client=default,ios;formats=missing_pot".to_string());
+    } else if binaries.detect_js_runtime().is_some() {
+        args.push("--extractor-args".to_string());
+        args.push("youtube:player_client=default,-visionos".to_string());
     }
 }
 
@@ -232,13 +360,22 @@ impl Extractor {
             args.push(browser.to_string());
         }
 
-        append_youtube_premium_experimental_args(
-            &mut args,
-            trimmed,
-            cookies_file,
-            cookies_from_browser,
-            settings,
-        );
+        let no_cookies =
+            non_empty(cookies_file).is_none() && non_empty(cookies_from_browser).is_none();
+        if is_youtube_url(trimmed) && no_cookies && !has_extractor_args(&args) {
+            if settings.youtube_premium_ios_experimental {
+                append_youtube_premium_experimental_args(
+                    &mut args,
+                    trimmed,
+                    cookies_file,
+                    cookies_from_browser,
+                    settings,
+                );
+            } else if self.binaries.detect_js_runtime().is_some() {
+                args.push("--extractor-args".to_string());
+                args.push("youtube:player_client=default,-visionos".to_string());
+            }
+        }
 
         args.push("--".to_string());
         args.push(trimmed.to_string());
@@ -404,6 +541,22 @@ fn format_duration_seconds(seconds: f64) -> String {
     }
 }
 
+fn is_https_format(f: &Value) -> bool {
+    matches!(
+        f.get("protocol")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("https" | "http")
+    )
+}
+
+fn is_visionos_url(f: &Value) -> bool {
+    f.get("url")
+        .and_then(|v| v.as_str())
+        .is_some_and(|u| u.to_ascii_lowercase().contains("c=visionos"))
+}
+
 pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
     let str_field = |k: &str| {
         value
@@ -507,7 +660,15 @@ pub fn parse_metadata_json(value: &Value, fallback_url: &str) -> MediaMetadata {
         .get("formats")
         .and_then(|v| v.as_array())
         .map(|arr| {
+            let has_healthy_non_visionos_https = is_youtube
+                && arr
+                    .iter()
+                    .any(|f| is_https_format(f) && !is_visionos_url(f));
+
             arr.iter()
+                .filter(|f| {
+                    !(has_healthy_non_visionos_https && is_https_format(f) && is_visionos_url(f))
+                })
                 .filter_map(|f| {
                     let format_id = f.get("format_id")?.as_str()?.to_string();
                     let ext = f
@@ -763,6 +924,109 @@ pub fn build_ytdlp_args(
     )
 }
 
+fn split_hyphenated_audio_base(id: &str) -> Option<&str> {
+    let trimmed = id.trim();
+    let (base, suffix) = trimmed.split_once('-')?;
+    if !base.is_empty()
+        && !suffix.is_empty()
+        && base.chars().all(|c| c.is_ascii_digit())
+        && suffix.chars().all(|c| c.is_ascii_digit())
+    {
+        Some(base)
+    } else {
+        None
+    }
+}
+
+fn build_resilient_youtube_selector(
+    selector: &str,
+    mode: DownloadMode,
+    is_youtube: bool,
+    targets_premium: bool,
+) -> String {
+    if !is_youtube || targets_premium || selector.contains('/') {
+        return selector.to_string();
+    }
+
+    match mode {
+        DownloadMode::Video => {
+            let mut parts = selector.split('+');
+            if let (Some(vid), Some(aid), None) = (parts.next(), parts.next(), parts.next()) {
+                let vid = vid.trim();
+                let aid = aid.trim();
+                if !vid.is_empty() {
+                    if let Some(base) = split_hyphenated_audio_base(aid) {
+                        return format!("{vid}+{aid}/{vid}+ba[format_id^={base}]/{vid}+ba");
+                    }
+                }
+            }
+            selector.to_string()
+        }
+        DownloadMode::Audio => {
+            let trimmed = selector.trim();
+            if let Some(base) = split_hyphenated_audio_base(trimmed) {
+                return format!("{trimmed}/ba[format_id^={base}]/ba");
+            }
+            selector.to_string()
+        }
+        DownloadMode::Command => selector.to_string(),
+    }
+}
+
+fn normalize_audio_quality(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(num) = trimmed.strip_suffix('k') {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("{num}K");
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn build_ytdlp_youtube_403_fallback_args(
+    req: &EnqueueRequest,
+    binaries: &BinaryManager,
+    default_output_dir: &Path,
+    settings: &AppSettings,
+) -> Vec<String> {
+    let base = build_ytdlp_args_with_settings(req, binaries, default_output_dir, false, settings);
+    let mut args = Vec::with_capacity(base.len() + 4);
+    let mut skip_next = false;
+
+    for (idx, tok) in base.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if tok == "--extractor-args" {
+            if let Some(val) = base.get(idx + 1) {
+                if val.contains("missing_pot") || val.contains("-visionos") {
+                    skip_next = true;
+                    continue;
+                }
+            }
+        } else if tok.starts_with("--extractor-args=")
+            && (tok.contains("missing_pot") || tok.contains("-visionos"))
+        {
+            continue;
+        }
+        args.push(tok.clone());
+    }
+
+    let insert_pos = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut extra = vec!["--rm-cache-dir".to_string()];
+    if request_targets_youtube_premium(req) {
+        extra.push("--extractor-args".to_string());
+        extra.push("youtube:player_client=visionos,ios;formats=missing_pot".to_string());
+    } else {
+        extra.push("-S".to_string());
+        extra.push("proto:m3u8".to_string());
+    }
+
+    args.splice(insert_pos..insert_pos, extra);
+    args
+}
+
 pub fn build_ytdlp_args_with_settings(
     req: &EnqueueRequest,
     binaries: &BinaryManager,
@@ -819,10 +1083,13 @@ pub fn build_ytdlp_args_with_settings(
         .map(ToString::to_string)
         .collect();
 
+    let is_youtube = is_youtube_url(&req.url);
+    let targets_premium = request_targets_youtube_premium(req);
+
     match req.mode {
         DownloadMode::Video => {
             let vid = non_empty(req.video_format_id.as_deref());
-            let selector = match (vid, audio_ids.is_empty()) {
+            let raw_selector = match (vid, audio_ids.is_empty()) {
                 (Some(v), false) => format!("{v}+{}", audio_ids.join("+")),
                 (Some(v), true) => {
                     if let Some(explicit) = non_empty(req.format_selector.as_deref()) {
@@ -835,6 +1102,16 @@ pub fn build_ytdlp_args_with_settings(
                 (None, true) => non_empty(req.format_selector.as_deref())
                     .unwrap_or("bestvideo+bestaudio/best")
                     .to_string(),
+            };
+            let selector = if audio_ids.len() <= 1 {
+                build_resilient_youtube_selector(
+                    &raw_selector,
+                    DownloadMode::Video,
+                    is_youtube,
+                    targets_premium,
+                )
+            } else {
+                raw_selector
             };
             args.push("-f".to_string());
             args.push(selector.clone());
@@ -859,15 +1136,29 @@ pub fn build_ytdlp_args_with_settings(
             if req.recode_audio_for_compat && (container == "mp4" || container == "mov") {
                 args.push("--postprocessor-args".to_string());
                 args.push("Merger+ffmpeg_o:-c:v copy -c:a aac -b:a 192k".to_string());
+                args.push("--postprocessor-args".to_string());
+                args.push("VideoRemuxer+ffmpeg_o:-c:v copy -c:a aac -b:a 192k".to_string());
             }
         }
         DownloadMode::Audio => {
             if let Some(first_audio) = audio_ids.first() {
+                let selector = build_resilient_youtube_selector(
+                    first_audio,
+                    DownloadMode::Audio,
+                    is_youtube,
+                    targets_premium,
+                );
                 args.push("-f".to_string());
-                args.push(first_audio.clone());
+                args.push(selector);
             } else if let Some(explicit) = non_empty(req.format_selector.as_deref()) {
+                let selector = build_resilient_youtube_selector(
+                    explicit,
+                    DownloadMode::Audio,
+                    is_youtube,
+                    targets_premium,
+                );
                 args.push("-f".to_string());
-                args.push(explicit.to_string());
+                args.push(selector);
             }
 
             args.push("-x".to_string());
@@ -878,9 +1169,11 @@ pub fn build_ytdlp_args_with_settings(
             args.push("--audio-format".to_string());
             args.push(container.clone());
 
-            let quality = non_empty(req.audio_bitrate.as_deref()).unwrap_or("0");
+            let quality = non_empty(req.audio_bitrate.as_deref())
+                .map(normalize_audio_quality)
+                .unwrap_or_else(|| "0".to_string());
             args.push("--audio-quality".to_string());
-            args.push(quality.to_string());
+            args.push(quality);
 
             if req.embed_thumbnail
                 && matches!(container.as_str(), "mp3" | "m4a" | "flac" | "opus")
@@ -985,13 +1278,7 @@ pub fn build_ytdlp_args_with_settings(
         }
     }
 
-    append_youtube_premium_experimental_args(
-        &mut args,
-        &req.url,
-        req.cookies_file.as_deref(),
-        req.cookies_from_browser.as_deref(),
-        settings,
-    );
+    append_youtube_download_client_args(&mut args, req, binaries);
 
     if !args.iter().any(|a| a == "--downloader") {
         let engine = req.download_engine.unwrap_or(settings.download_engine);
@@ -1110,13 +1397,62 @@ fn parse_human_size(raw: &str) -> Option<u64> {
     Some((val * mult).round() as u64)
 }
 
+/// Returns `true` when `filename` (ignoring trailing `.part`/`.ytdl`/`.aria2`) is an auxiliary thumbnail, subtitle, or metadata file.
+pub fn is_auxiliary_download_filename(filename: &str) -> bool {
+    let mut normalized = filename.trim().to_ascii_lowercase();
+    loop {
+        if let Some(stripped) = normalized.strip_suffix(".part") {
+            normalized = stripped.to_string();
+        } else if let Some(stripped) = normalized.strip_suffix(".ytdl") {
+            normalized = stripped.to_string();
+        } else if let Some(stripped) = normalized.strip_suffix(".aria2") {
+            normalized = stripped.to_string();
+        } else {
+            break;
+        }
+    }
+
+    const AUX_EXTS: [&str; 16] = [
+        ".info.json",
+        ".webp",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".vtt",
+        ".srt",
+        ".ass",
+        ".ssa",
+        ".ttml",
+        ".srv1",
+        ".srv2",
+        ".srv3",
+        ".json3",
+        ".description",
+        ".json",
+    ];
+    AUX_EXTS.iter().any(|ext| normalized.ends_with(ext))
+}
+
+/// Extracts the filename field (7th field) from a `CLIPO_PROG|...` line when present and non-empty.
+pub fn extract_progress_filename(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("CLIPO_PROG|")?;
+    let mut parts = rest.splitn(7, '|');
+    let filename = parts.nth(6)?;
+    clean_progress_field(filename)
+}
+
 pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
     let trimmed = line.trim();
 
     if let Some(rest) = trimmed.strip_prefix("CLIPO_PROG|") {
-        let parts: Vec<&str> = rest.split('|').collect();
+        let parts: Vec<&str> = rest.splitn(7, '|').collect();
         if parts.len() < 6 {
             return None;
+        }
+        if let Some(filename) = parts.get(6).and_then(|f| clean_progress_field(f)) {
+            if is_auxiliary_download_filename(&filename) {
+                return None;
+            }
         }
         let pct_str = clean_progress_field(parts[0])?;
         let pct_num = pct_str
@@ -1157,6 +1493,7 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
         || trimmed.starts_with("[EmbedSubtitle]")
         || trimmed.starts_with("[ModifyChapters]")
         || trimmed.starts_with("[ThumbnailsConvertor]")
+        || trimmed.starts_with("[FixupM4a]")
     {
         return Some(ParsedProgress {
             percent: 99.0,
@@ -1170,9 +1507,9 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
 
     if trimmed.starts_with("[Merger]")
         || trimmed.starts_with("[VideoRemuxer]")
-        || trimmed.starts_with("[Fixup")
+        || trimmed.starts_with("[FixupM3u8]")
+        || trimmed.starts_with("[FixupTimestamp]")
         || trimmed.contains("Merging formats into")
-        || trimmed.contains("Muxing")
     {
         return Some(ParsedProgress {
             percent: 99.0,
@@ -1398,10 +1735,8 @@ mod tests {
         assert_eq!(p.speed, None);
         assert_eq!(p.eta, None);
 
-        let muxing = "Muxing streams into output container...";
-        let p2 = parse_progress_line(muxing).expect("should parse muxing line");
-        assert!((p2.percent - 99.0).abs() < 0.01);
-        assert_eq!(p2.phase.as_deref(), Some("muxing"));
+        let non_mux = "Muxing streams into output container...";
+        assert_eq!(parse_progress_line(non_mux), None);
 
         let remux = "[VideoRemuxer] Not remuxing media file";
         assert_eq!(
@@ -1485,7 +1820,8 @@ mod tests {
             ..Default::default()
         };
 
-        let req = base_request(DownloadMode::Video);
+        let mut req = base_request(DownloadMode::Video);
+        req.video_format_id = Some("616".to_string());
         let args = build_ytdlp_args_with_settings(&req, &bm, &out, false, &settings);
         let idx = args
             .iter()
@@ -1737,5 +2073,179 @@ mod tests {
         let preview = preview_command(&req, &bm, &PathBuf::from("Downloads/Clipo"));
         assert!(preview.starts_with("yt-dlp "));
         assert!(preview.contains("\"C:\\My Downloads\\Clipo\""));
+    }
+
+    #[test]
+    fn isolates_youtube_premium_ios_args_from_normal_formats() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-isolate-bin"));
+        let out = PathBuf::from("Downloads/Clipo");
+        let settings = AppSettings {
+            youtube_premium_ios_experimental: true,
+            ..Default::default()
+        };
+
+        let mut normal_req = base_request(DownloadMode::Video);
+        normal_req.video_format_id = Some("399".to_string());
+        normal_req.audio_format_ids = vec!["251".to_string()];
+        let normal_args =
+            build_ytdlp_args_with_settings(&normal_req, &bm, &out, false, &settings);
+        assert!(
+            !normal_args.iter().any(|a| a.contains("missing_pot")),
+            "normal download must not include missing_pot: {normal_args:?}"
+        );
+
+        let mut retries_req = base_request(DownloadMode::Video);
+        retries_req.custom_args = Some("--retries 356".to_string());
+        assert!(!request_targets_youtube_premium(&retries_req));
+
+        let mut prem_req = base_request(DownloadMode::Video);
+        prem_req.video_format_id = Some("617".to_string());
+        assert!(request_targets_youtube_premium(&prem_req));
+        let prem_args = build_ytdlp_args_with_settings(&prem_req, &bm, &out, false, &settings);
+        assert!(prem_args
+            .iter()
+            .any(|a| a == "youtube:player_client=default,ios;formats=missing_pot"));
+
+        let mut custom_prem = base_request(DownloadMode::Command);
+        custom_prem.custom_args = Some("-f 616+bestaudio".to_string());
+        assert!(request_targets_youtube_premium(&custom_prem));
+    }
+
+    #[test]
+    fn filters_broken_visionos_https_duplicates_while_preserving_616_hls() {
+        let json = serde_json::json!({
+            "id": "vis123",
+            "title": "VisionOS Test",
+            "webpage_url": "https://www.youtube.com/watch?v=vis123",
+            "extractor": "youtube",
+            "formats": [
+                {
+                    "format_id": "251-1",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "url": "https://rr1.googlevideo.com/videoplayback?c=TVHTML5"
+                },
+                {
+                    "format_id": "251-3",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "url": "https://rr1.googlevideo.com/videoplayback?c=VISIONOS"
+                },
+                {
+                    "format_id": "616",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "height": 1080,
+                    "vcodec": "vp9",
+                    "acodec": "none",
+                    "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/c/VISIONOS"
+                }
+            ]
+        });
+
+        let meta = parse_metadata_json(&json, "https://www.youtube.com/watch?v=vis123");
+        let ids: Vec<&str> = meta.formats.iter().map(|f| f.format_id.as_str()).collect();
+        assert_eq!(ids, vec!["251-1", "616"]);
+    }
+
+    #[test]
+    fn expands_resilient_youtube_multitrack_selector() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-resilient-bin"));
+        let out = PathBuf::from("Downloads/Clipo");
+
+        let mut video_req = base_request(DownloadMode::Video);
+        video_req.video_format_id = Some("399".to_string());
+        video_req.audio_format_ids = vec!["251-3".to_string()];
+        let video_args = build_ytdlp_args(&video_req, &bm, &out, false);
+        assert!(video_args.contains(&"399+251-3/399+ba[format_id^=251]/399+ba".to_string()));
+        assert!(!video_args.contains(&"--audio-multistreams".to_string()));
+
+        let mut explicit_req = base_request(DownloadMode::Video);
+        explicit_req.format_selector = Some("399+251-3".to_string());
+        let explicit_args = build_ytdlp_args(&explicit_req, &bm, &out, false);
+        assert!(explicit_args.contains(&"399+251-3/399+ba[format_id^=251]/399+ba".to_string()));
+
+        let mut audio_req = base_request(DownloadMode::Audio);
+        audio_req.audio_format_ids = vec!["251-3".to_string()];
+        let audio_args = build_ytdlp_args(&audio_req, &bm, &out, false);
+        assert!(audio_args.contains(&"251-3/ba[format_id^=251]/ba".to_string()));
+    }
+
+    #[test]
+    fn ignores_thumbnail_and_subtitle_progress_lines() {
+        let thumb_line = "CLIPO_PROG|100.0%|45120|45120|NA|1.2MiB/s|00:00|C:\\Downloads\\video.webp.part";
+        assert_eq!(parse_progress_line(thumb_line), None);
+
+        let sub_line = "CLIPO_PROG| 50.0%|2048|4096|NA|512KiB/s|00:01|video.en.vtt";
+        assert_eq!(parse_progress_line(sub_line), None);
+
+        let media_line = "CLIPO_PROG| 42.0%|4200|10000|NA|1.0MiB/s|00:05|C:\\Downloads\\video.f399.mp4.part";
+        let p = parse_progress_line(media_line).expect("media progress line must parse");
+        assert!((p.percent - 42.0).abs() < 0.01);
+        assert_eq!(
+            extract_progress_filename(media_line).as_deref(),
+            Some("C:\\Downloads\\video.f399.mp4.part")
+        );
+    }
+
+    #[test]
+    fn fixup_m4a_does_not_trigger_muxing_phase() {
+        let line = "[FixupM4a] Correcting container of \"track.m4a\"";
+        let p = parse_progress_line(line).expect("FixupM4a should parse");
+        assert_eq!(p.phase.as_deref(), Some("embedding"));
+        assert_ne!(p.phase.as_deref(), Some("muxing"));
+    }
+
+    #[test]
+    fn builds_youtube_403_fallback_args_with_rm_cache_and_m3u8() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-403-bin"));
+        let out = PathBuf::from("Downloads/Clipo");
+        let settings = AppSettings::default();
+
+        let mut normal_req = base_request(DownloadMode::Video);
+        normal_req.video_format_id = Some("399".to_string());
+        normal_req.audio_format_ids = vec!["251-3".to_string()];
+        let args = build_ytdlp_youtube_403_fallback_args(&normal_req, &bm, &out, &settings);
+        assert!(args.contains(&"--rm-cache-dir".to_string()));
+        assert!(args.contains(&"-S".to_string()));
+        assert!(args.contains(&"proto:m3u8".to_string()));
+        assert!(!args.iter().any(|a| a.contains("-visionos")));
+        assert!(!args.iter().any(|a| a.contains("missing_pot")));
+
+        let mut prem_req = base_request(DownloadMode::Video);
+        prem_req.video_format_id = Some("616".to_string());
+        let prem_args = build_ytdlp_youtube_403_fallback_args(&prem_req, &bm, &out, &settings);
+        assert!(prem_args.contains(&"--rm-cache-dir".to_string()));
+        assert!(prem_args
+            .iter()
+            .any(|a| a == "youtube:player_client=visionos,ios;formats=missing_pot"));
+    }
+
+    #[test]
+    fn normalizes_audio_bitrate_and_remuxer_compat_args() {
+        let bm = BinaryManager::new(std::env::temp_dir().join("clipo-test-compat-bin"));
+        let out = PathBuf::from("Downloads/Clipo");
+
+        let mut audio_req = base_request(DownloadMode::Audio);
+        audio_req.audio_bitrate = Some("192k".to_string());
+        let audio_args = build_ytdlp_args(&audio_req, &bm, &out, false);
+        let q_idx = audio_args
+            .iter()
+            .position(|a| a == "--audio-quality")
+            .expect("should include --audio-quality");
+        assert_eq!(audio_args.get(q_idx + 1).map(String::as_str), Some("192K"));
+
+        let mut video_req = base_request(DownloadMode::Video);
+        video_req.container = Some("mp4".to_string());
+        video_req.recode_audio_for_compat = true;
+        let video_args = build_ytdlp_args(&video_req, &bm, &out, false);
+        assert!(video_args.contains(&"Merger+ffmpeg_o:-c:v copy -c:a aac -b:a 192k".to_string()));
+        assert!(
+            video_args.contains(&"VideoRemuxer+ffmpeg_o:-c:v copy -c:a aac -b:a 192k".to_string())
+        );
     }
 }

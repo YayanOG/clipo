@@ -8,7 +8,7 @@
 
 **A fast, native Material 3 desktop downloader powered by `yt-dlp`, `FFmpeg`, and `aria2c`.**
 
-[![Version](https://img.shields.io/badge/Version-v0.1.5-1a73e8?style=flat-square)](https://github.com/YayanOG/clipo/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v0.1.6-1a73e8?style=flat-square)](https://github.com/YayanOG/clipo/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![React + TypeScript](https://img.shields.io/badge/React_%2B_TypeScript-18_%2F_5.6-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
@@ -34,13 +34,15 @@ Whether you want a quick one-click MP4 or FLAC download, precision segment trimm
 | Feature | Description |
 | :--- | :--- |
 | **1:1 Material 3 & AMOLED + 7 Palettes** | Faithful Material 3 tonal surface system with `Light`, `Dark`, `AMOLED`, and `System` modes, plus 7 selectable accent palettes (`blue`, `red`, `green`, `purple`, `yellow`, `orange`, `monochrome`). |
-| **Modular Video + Multi-Audio + Subtitles** | Combine any video stream (VP9/AV1/H.264) with one, several, or all audio dubs (`--audio-multistreams`), optional MP4 AAC compatibility recoding, and independent embedded or external subtitles (`srt`/`vtt`/`ass`). |
+| **Modular Video + Multi-Audio Dubs + Subtitles** | Combine any video stream (VP9/AV1/H.264) with one, several, or all audio dubs (`--audio-multistreams`), optional MP4 AAC compatibility recoding, and independent embedded or external subtitles (`srt`/`vtt`/`ass`). |
+| **1080p Premium (Enhanced Bitrate) Extraction** | Optional detection and isolated extraction of YouTube 1080p Premium enhanced-bitrate streams — never breaks or interferes with normal formats. |
+| **Smart YouTube HTTP 403 Auto-Recovery** | Choose between `Auto` (native concurrent fragments for YouTube/streams, `aria2c` for direct links), `yt-dlp native`, or `aria2c` (`1–16` fragments), with automatic recovery from YouTube HTTP 403 errors (avoids broken `visionos` HTTPS duplicates + automatic cache-clearing fallback). |
 | **Concurrent Queue with Pause / Resume / Cancel** | Configurable parallel downloads with real-time speed, ETA, determinate progress, muxing phase status, byte counters, log tails, and SQLite-backed persistence across restarts. |
-| **Smart Download Engine & Tray Minimize** | Choose between `Auto` (native concurrent fragments for YouTube/streams, `aria2c` for direct links), `yt-dlp native`, or `aria2c`, tune concurrent fragments (`1–16`), and optionally minimize to the system tray on close while downloads are active. |
+| **System Tray Background Downloads** | Optionally minimize to the system tray on close so active downloads continue running uninterrupted in the background. |
 | **Live CLI Preview & Command Templates** | Inspect the exact `yt-dlp` command generated before queueing, or create, save, and reuse custom command templates and extra argument presets. |
-| **Built-in Cookie Browser, Trim & SponsorBlock** | Sign in through an isolated WebView2 window to export Netscape `cookies.txt` profiles safely (never logged), import manual cookie files or use system browsers, trim by timestamps, and strip SponsorBlock segments. |
+| **Isolated WebView2 Cookie Browser, Trim & SponsorBlock** | Sign in through an isolated WebView2 window to export Netscape `cookies.txt` profiles safely (never logged), import manual cookie files or use system browsers, trim by timestamps, and strip SponsorBlock segments. |
 | **Auto-Managed Binaries** | Automatically checks, downloads, extracts, and updates `yt-dlp`, `FFmpeg`, `FFprobe`, and `aria2c` — or seamlessly reuses binaries already available on your `PATH`. |
-| **Built-in Updater (GitHub Releases)** | First-launch opt-in, Settings toggle to enable/disable startup checks, manual check button, release notes preview, SHA-256 verification, and in-app download & install. |
+| **Built-in SHA-256 GitHub Releases Updater** | First-launch opt-in, Settings toggle to enable/disable startup checks, manual check button, release notes preview, SHA-256 verification, and in-app download & install. |
 | **Drag & Drop + `Ctrl+V` Quick Paste** | Drop links onto the window, paste anywhere with `Ctrl+V`, or toggle automatic clipboard URL detection to jump straight into downloading. |
 | **Bilingual ES / EN** | Instant UI switching between English and Spanish with localized navigation, settings, and status messages. |
 
@@ -99,9 +101,9 @@ Prebuilt **Windows x64** binaries are published on [GitHub Releases](https://git
 
 | Package | File | Description |
 | :--- | :--- | :--- |
-| **NSIS Installer** *(Recommended)* | `Clipo_0.1.5_x64-setup.exe` | Lightweight per-user / system installer with Start Menu shortcut and uninstaller. |
-| **MSI Installer** | `Clipo_0.1.5_x64_en-US.msi` | Standard Windows Installer (`.msi`) package for automated or enterprise deployment. |
-| **Portable Package** | `Clipo_0.1.5_x64-portable.zip` | Standalone portable archive (`clipo.exe` + `WebView2Loader.dll`) — no installation required. |
+| **NSIS Installer** *(Recommended)* | `Clipo_0.1.6_x64-setup.exe` | Lightweight per-user / system installer with Start Menu shortcut and uninstaller. |
+| **MSI Installer** | `Clipo_0.1.6_x64_en-US.msi` | Standard Windows Installer (`.msi`) package for automated or enterprise deployment. |
+| **Portable Package** | `Clipo_0.1.6_x64-portable.zip` | Standalone portable archive (`clipo.exe` + `WebView2Loader.dll`) — no installation required. |
 
 On first launch, Clipo checks for `yt-dlp`, `FFmpeg`, `FFprobe`, and `aria2c` and lets you install or update any missing tool directly from the app.
 

@@ -4,12 +4,12 @@ mod crash;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use clipo_core::{
     binaries::BinaryManager, db::Database, extractor::Extractor, queue::QueueEngine,
-    updater::AppUpdater, QueueProgressEvent,
+    updater::AppUpdater, AppLanguage, QueueProgressEvent,
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -19,6 +19,12 @@ use tauri::{
 
 const TRAY_ICON_ID: &str = "clipo-tray";
 
+pub struct TrayHandles {
+    pub open_item: MenuItem<tauri::Wry>,
+    pub quit_item: MenuItem<tauri::Wry>,
+    pub language: Arc<Mutex<AppLanguage>>,
+}
+
 pub struct AppState {
     pub db: Database,
     pub binaries: Arc<BinaryManager>,
@@ -26,6 +32,7 @@ pub struct AppState {
     pub queue: Arc<QueueEngine>,
     pub updater: Arc<AppUpdater>,
     pub is_quitting: Arc<AtomicBool>,
+    pub tray: TrayHandles,
 }
 
 fn restore_main_window(app: &AppHandle) {
@@ -36,16 +43,37 @@ fn restore_main_window(app: &AppHandle) {
     }
 }
 
-fn format_tray_tooltip(active_count: usize, avg_percent: Option<f64>) -> String {
-    match active_count {
-        0 => "Clipo".to_string(),
-        1 => match avg_percent {
+pub(crate) fn tray_labels(language: AppLanguage) -> (&'static str, &'static str) {
+    match language {
+        AppLanguage::Es => ("Abrir Clipo", "Salir completamente"),
+        AppLanguage::En => ("Open Clipo", "Quit completely"),
+    }
+}
+
+fn format_tray_tooltip(
+    active_count: usize,
+    avg_percent: Option<f64>,
+    language: AppLanguage,
+) -> String {
+    match (language, active_count) {
+        (_, 0) => "Clipo".to_string(),
+        (AppLanguage::Es, 1) => match avg_percent {
             Some(p) if p > 0.0 => format!("Clipo — 1 descarga en curso ({:.0}%)", p.round()),
             _ => "Clipo — 1 descarga en curso".to_string(),
         },
-        n => match avg_percent {
+        (AppLanguage::Es, n) => match avg_percent {
             Some(p) if p > 0.0 => format!("Clipo — {n} descargas en curso ({:.0}%)", p.round()),
             _ => format!("Clipo — {n} descargas en curso"),
+        },
+        (AppLanguage::En, 1) => match avg_percent {
+            Some(p) if p > 0.0 => format!("Clipo — 1 download in progress ({:.0}%)", p.round()),
+            _ => "Clipo — 1 download in progress".to_string(),
+        },
+        (AppLanguage::En, n) => match avg_percent {
+            Some(p) if p > 0.0 => {
+                format!("Clipo — {n} downloads in progress ({:.0}%)", p.round())
+            }
+            _ => format!("Clipo — {n} downloads in progress"),
         },
     }
 }
@@ -87,15 +115,11 @@ pub fn run() {
             let queue = QueueEngine::new(db.clone(), binaries.clone(), progress_tx.clone());
             let is_quitting = Arc::new(AtomicBool::new(false));
 
-            let open_item = MenuItem::with_id(app, "tray-open", "Abrir Clipo", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(
-                app,
-                "tray-quit",
-                "Salir completamente",
-                true,
-                None::<&str>,
-            )?;
+            let (open_label, quit_label) = tray_labels(settings.language);
+            let open_item = MenuItem::with_id(app, "tray-open", open_label, true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray-quit", quit_label, true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+            let tray_language = Arc::new(Mutex::new(settings.language));
 
             let mut tray_builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
                 .menu(&tray_menu)
@@ -139,6 +163,7 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             let queue_for_tray = queue.clone();
+            let tray_language_for_loop = tray_language.clone();
             let mut progress_rx = progress_tx.subscribe();
             tauri::async_runtime::spawn(async move {
                 let mut last_tooltip = String::from("Clipo");
@@ -148,7 +173,11 @@ pub fn run() {
                             let _ = app_handle.emit("queue://progress", &event);
                             let (active_count, avg_percent) =
                                 queue_for_tray.active_downloads_summary();
-                            let tooltip = format_tray_tooltip(active_count, avg_percent);
+                            let lang = tray_language_for_loop
+                                .lock()
+                                .map(|g| *g)
+                                .unwrap_or(AppLanguage::Es);
+                            let tooltip = format_tray_tooltip(active_count, avg_percent, lang);
                             if tooltip != last_tooltip {
                                 let _ = tray_icon.set_tooltip(Some(&tooltip));
                                 last_tooltip = tooltip;
@@ -176,6 +205,11 @@ pub fn run() {
                 queue,
                 updater,
                 is_quitting,
+                tray: TrayHandles {
+                    open_item,
+                    quit_item,
+                    language: tray_language,
+                },
             });
 
             Ok(())
@@ -197,6 +231,23 @@ pub fn run() {
                 if minimize_enabled && state.queue.has_active_downloads() {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    state.is_quitting.store(true, Ordering::SeqCst);
+                    if let Some(cw) = window
+                        .app_handle()
+                        .get_webview_window("clipo-cookie-browser")
+                    {
+                        let _ = cw.close();
+                    }
+                    if state.queue.has_active_downloads() {
+                        api.prevent_close();
+                        let app_handle = window.app_handle().clone();
+                        let queue = state.queue.clone();
+                        tauri::async_runtime::spawn(async move {
+                            queue.shutdown_all_processes().await;
+                            app_handle.exit(0);
+                        });
+                    }
                 }
             }
         })

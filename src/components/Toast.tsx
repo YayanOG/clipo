@@ -11,9 +11,14 @@ export interface ToastItem {
 interface ToastContainerProps {
   toasts: ToastItem[];
   onDismiss: (id: number) => void;
+  closeLabel?: string;
 }
 
-export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
+export function ToastContainer({
+  toasts,
+  onDismiss,
+  closeLabel,
+}: ToastContainerProps) {
   if (toasts.length === 0) return null;
 
   return (
@@ -44,7 +49,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
               type="button"
               onClick={() => onDismiss(toast.id)}
               className="opacity-75 hover:opacity-100 rounded-full p-1 transition-opacity"
-              aria-label="Dismiss notification"
+              aria-label={closeLabel ?? "Dismiss notification"}
             >
               <Icon name="close" size={18} />
             </button>

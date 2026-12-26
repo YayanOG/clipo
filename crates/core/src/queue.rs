@@ -1,17 +1,22 @@
 use crate::binaries::BinaryManager;
 use crate::db::Database;
 use crate::extractor::{
-    build_ytdlp_args_with_settings, is_youtube_url, parse_after_move_line, parse_progress_line,
+    build_ytdlp_args_with_settings, build_ytdlp_youtube_403_fallback_args,
+    extract_progress_filename, is_auxiliary_download_filename, is_youtube_url,
+    parse_after_move_line, parse_progress_line, request_targets_youtube_premium, tokenize_args,
 };
-use crate::models::{EnqueueRequest, HistoryItem, QueueItem, QueueProgressEvent, QueueStatus};
+use crate::models::{
+    DownloadMode, EnqueueRequest, HistoryItem, QueueItem, QueueProgressEvent, QueueStatus,
+};
 use crate::process_util::{configure_tokio_command_no_window, kill_process_tree};
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{broadcast, mpsc, Notify};
@@ -260,6 +265,14 @@ impl QueueEngine {
             kill_process_tree(pid).await;
         }
 
+        let prev_item = self.db.get_queue_item(id)?;
+        if pid.is_none() {
+            if let Some(ref existing) = prev_item {
+                let paths = collect_tracked_paths_from_log_tail(&existing.log_tail, &[]);
+                cleanup_attempt_temp_files(&paths, existing.output_path.as_deref());
+            }
+        }
+
         self.db
             .update_queue_status(id, QueueStatus::Cancelled, None)?;
         if let Some(item) = self.db.get_queue_item(id)? {
@@ -356,14 +369,18 @@ impl QueueEngine {
         (active_total, avg_percent)
     }
 
-    /// Returns `true` if at least one download process is actively running.
+    /// Returns `true` if at least one download is active or queued.
     pub fn has_active_downloads(&self) -> bool {
         if self.active_count.load(Ordering::SeqCst) > 0 {
             return true;
         }
         self.db
             .list_queue()
-            .map(|items| items.iter().any(|i| i.status == QueueStatus::Running))
+            .map(|items| {
+                items
+                    .iter()
+                    .any(|i| matches!(i.status, QueueStatus::Running | QueueStatus::Queued))
+            })
             .unwrap_or(false)
     }
 
@@ -479,9 +496,331 @@ fn push_log_tail(log_tail: &mut Vec<String>, line: &str) {
     log_tail.push(line.to_string());
 }
 
+/// Redacts cookie header values and common YouTube/auth cookie tokens before logging or emitting.
+pub fn redact_sensitive_log_line(line: &str) -> String {
+    static HEADER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static TOKEN_RE: OnceLock<Option<Regex>> = OnceLock::new();
+
+    let mut out = if let Some(re) = HEADER_RE
+        .get_or_init(|| Regex::new(r"(?i)((?:set-)?cookie\s*:\s*)([^\r\n]+)").ok())
+        .as_ref()
+    {
+        re.replace_all(line, "${1}[REDACTED]").into_owned()
+    } else {
+        line.to_string()
+    };
+
+    if let Some(re) = TOKEN_RE
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)\b(SID|HSID|SSID|APISID|SAPISID|__Secure-1PSID|__Secure-3PSID|__Secure-1PAPISID|__Secure-3PAPISID|LOGIN_INFO)=([^;\s&,]+)",
+            )
+            .ok()
+        })
+        .as_ref()
+    {
+        out = re.replace_all(&out, "${1}=[REDACTED]").into_owned();
+    }
+
+    out
+}
+
+fn normalize_stream_key(path: &str) -> String {
+    let mut normalized = path.trim().replace('\\', "/").to_ascii_lowercase();
+    loop {
+        if let Some(stripped) = normalized.strip_suffix(".part") {
+            normalized = stripped.to_string();
+        } else if let Some(stripped) = normalized.strip_suffix(".ytdl") {
+            normalized = stripped.to_string();
+        } else if let Some(stripped) = normalized.strip_suffix(".aria2") {
+            normalized = stripped.to_string();
+        } else {
+            break;
+        }
+    }
+    normalized
+}
+
+fn estimate_expected_media_streams(req: &EnqueueRequest) -> usize {
+    fn non_empty_str(opt: Option<&str>) -> Option<&str> {
+        opt.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let audio_count = req
+        .audio_format_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .count();
+
+    match req.mode {
+        DownloadMode::Audio => 1,
+        DownloadMode::Video => {
+            if non_empty_str(req.video_format_id.as_deref()).is_some() {
+                if audio_count > 0 {
+                    1 + audio_count
+                } else if let Some(sel) = non_empty_str(req.format_selector.as_deref()) {
+                    let first_branch = sel.split('/').next().unwrap_or(sel);
+                    first_branch.matches('+').count() + 1
+                } else {
+                    2
+                }
+            } else if audio_count > 0 {
+                1 + audio_count
+            } else {
+                let sel = non_empty_str(req.format_selector.as_deref())
+                    .unwrap_or("bestvideo+bestaudio/best");
+                let first_branch = sel.split('/').next().unwrap_or(sel);
+                first_branch.matches('+').count() + 1
+            }
+        }
+        DownloadMode::Command => {
+            if let Some(raw) = non_empty_str(req.custom_args.as_deref()) {
+                let tokens = tokenize_args(raw);
+                for (i, tok) in tokens.iter().enumerate() {
+                    if tok == "-f" || tok == "--format" {
+                        if let Some(sel) = tokens.get(i + 1) {
+                            let first_branch = sel.split('/').next().unwrap_or(sel);
+                            return first_branch.matches('+').count() + 1;
+                        }
+                    } else if let Some(sel) = tok.strip_prefix("--format=") {
+                        let first_branch = sel.split('/').next().unwrap_or(sel);
+                        return first_branch.matches('+').count() + 1;
+                    }
+                }
+            }
+            1
+        }
+    }
+}
+
+struct DownloadAttemptTracker {
+    expected_media_streams: usize,
+    current_stream_key: Option<String>,
+    completed_streams_count: usize,
+    completed_streams_bytes: u64,
+    current_stream_bytes: u64,
+    current_stream_total: Option<u64>,
+    ever_received_media_bytes: bool,
+    tracked_temp_files: Vec<PathBuf>,
+}
+
+impl DownloadAttemptTracker {
+    fn new(expected_media_streams: usize) -> Self {
+        Self {
+            expected_media_streams: expected_media_streams.max(1),
+            current_stream_key: None,
+            completed_streams_count: 0,
+            completed_streams_bytes: 0,
+            current_stream_bytes: 0,
+            current_stream_total: None,
+            ever_received_media_bytes: false,
+            tracked_temp_files: Vec::new(),
+        }
+    }
+
+    fn track_file(&mut self, raw_path: &str) {
+        let trimmed = raw_path.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return;
+        }
+        let path = PathBuf::from(trimmed);
+        if !self.tracked_temp_files.iter().any(|p| p == &path) {
+            self.tracked_temp_files.push(path);
+        }
+    }
+
+    fn record_stream_progress(
+        &mut self,
+        filename: Option<&str>,
+        stream_pct: f64,
+        downloaded_bytes: Option<u64>,
+        total_bytes: Option<u64>,
+    ) -> (f64, u64, Option<u64>) {
+        if let Some(fname) = filename {
+            let key = normalize_stream_key(fname);
+            if !key.is_empty() {
+                if let Some(ref prev_key) = self.current_stream_key {
+                    if prev_key != &key {
+                        self.completed_streams_bytes = self
+                            .completed_streams_bytes
+                            .saturating_add(self.current_stream_bytes);
+                        self.completed_streams_count += 1;
+                        self.current_stream_bytes = 0;
+                        self.current_stream_total = None;
+                        self.current_stream_key = Some(key);
+                    }
+                } else {
+                    self.current_stream_key = Some(key);
+                }
+            }
+        }
+
+        if let Some(dl) = downloaded_bytes {
+            self.current_stream_bytes = self.current_stream_bytes.max(dl);
+            if dl > 0 {
+                self.ever_received_media_bytes = true;
+            }
+        }
+        if let Some(total) = total_bytes {
+            self.current_stream_total = Some(total);
+        }
+
+        let aggregate_downloaded = self
+            .completed_streams_bytes
+            .saturating_add(self.current_stream_bytes);
+
+        let clamped_stream_pct = stream_pct.clamp(0.0, 100.0);
+        let weighted_pct = if self.expected_media_streams >= 2 {
+            if self.completed_streams_count == 0 {
+                clamped_stream_pct * 0.88
+            } else {
+                let remaining = (self.expected_media_streams - 1) as f64;
+                let slice = 11.0 / remaining;
+                let done_audio = (self.completed_streams_count - 1) as f64;
+                88.0 + done_audio * slice + (clamped_stream_pct / 100.0) * slice
+            }
+        } else {
+            clamped_stream_pct
+        };
+        let safe_pct = weighted_pct.clamp(0.0, 99.0);
+
+        let aggregate_total = if self.expected_media_streams >= 2 {
+            if self.completed_streams_count + 1 >= self.expected_media_streams {
+                self.current_stream_total
+                    .map(|t| self.completed_streams_bytes.saturating_add(t))
+                    .filter(|&t| t > aggregate_downloaded)
+            } else {
+                None
+            }
+        } else {
+            self.current_stream_total
+        };
+
+        (safe_pct, aggregate_downloaded, aggregate_total)
+    }
+}
+
+fn extract_tracked_file_path(trimmed: &str) -> Option<&str> {
+    if let Some(rest) = trimmed.strip_prefix("[download] Destination:") {
+        let p = rest.trim();
+        return if p.is_empty() { None } else { Some(p) };
+    }
+    if let Some(rest) = trimmed.strip_prefix("[info] Writing video thumbnail") {
+        if let Some((_, after)) = rest.split_once(" to:") {
+            let p = after.trim();
+            return if p.is_empty() { None } else { Some(p) };
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("[info] Writing video subtitles to:") {
+        let p = rest.trim();
+        return if p.is_empty() { None } else { Some(p) };
+    }
+    None
+}
+
+fn is_intermediate_ytdlp_stream(filename: &str) -> bool {
+    static INTERMEDIATE_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".part") || lower.ends_with(".ytdl") || lower.ends_with(".aria2") {
+        return true;
+    }
+    if is_auxiliary_download_filename(&lower) {
+        return true;
+    }
+    INTERMEDIATE_RE
+        .get_or_init(|| Regex::new(r"(?i)(?:\.f[0-9]+(?:-[0-9]+)?|\.temp)\.[a-z0-9]{2,5}$").ok())
+        .as_ref()
+        .is_some_and(|re| re.is_match(&lower))
+}
+
+fn remove_file_with_retry(path: &Path) {
+    for attempt in 0..5 {
+        if !path.is_file() {
+            return;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            return;
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+}
+
+fn collect_tracked_paths_from_log_tail(log_tail: &[String], extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = extra.to_vec();
+    for line in log_tail {
+        let trimmed = line.trim();
+        if let Some(p) = extract_tracked_file_path(trimmed) {
+            let candidate = PathBuf::from(p);
+            let norm = normalize_stream_key(p);
+            if !out
+                .iter()
+                .any(|existing| normalize_stream_key(&existing.to_string_lossy()) == norm)
+            {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+fn cleanup_attempt_temp_files(files: &[PathBuf], output_path: Option<&str>) {
+    let protected = output_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_stream_key);
+
+    for path in files {
+        let path_str = path.to_string_lossy();
+        let is_protected = protected
+            .as_deref()
+            .is_some_and(|p| p == normalize_stream_key(&path_str));
+
+        let base_os = path.as_os_str();
+        for suffix in [".part", ".ytdl", ".aria2"] {
+            let mut sibling = base_os.to_os_string();
+            sibling.push(suffix);
+            let sibling_path = PathBuf::from(sibling);
+            if sibling_path.is_file() {
+                remove_file_with_retry(&sibling_path);
+            }
+        }
+
+        if is_protected {
+            continue;
+        }
+
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&path_str);
+        if is_intermediate_ytdlp_stream(name) && path.is_file() {
+            remove_file_with_retry(path);
+        }
+    }
+}
+
+fn apply_failure_postconditions(item: &mut QueueItem, tracker: &DownloadAttemptTracker) {
+    if !tracker.ever_received_media_bytes || item.downloaded_bytes == 0 {
+        item.percent = 0.0;
+        item.downloaded_bytes = 0;
+        item.total_bytes = None;
+    } else {
+        item.percent = item.percent.clamp(0.0, 99.0);
+        if item
+            .total_bytes
+            .is_some_and(|t| item.downloaded_bytes >= t)
+        {
+            item.total_bytes = None;
+        }
+    }
+}
+
 fn process_output_line(
     engine: &QueueEngine,
     item: &mut QueueItem,
+    tracker: &mut DownloadAttemptTracker,
     raw_line: &str,
     last_persist: &mut Instant,
     last_non_empty_line: &mut Option<String>,
@@ -491,35 +830,57 @@ fn process_output_line(
         return;
     }
 
+    if let Some(tracked) = extract_tracked_file_path(trimmed) {
+        tracker.track_file(tracked);
+    }
+
     if let Some(path) = parse_after_move_line(trimmed) {
         item.output_path = Some(path.clone());
-        push_log_tail(&mut item.log_tail, &format!("Saved: {path}"));
+        let safe_msg = redact_sensitive_log_line(&format!("Saved: {path}"));
+        push_log_tail(&mut item.log_tail, &safe_msg);
         item.updated_at = Utc::now().to_rfc3339();
         let _ = engine.db.upsert_queue_item(item);
         *last_persist = Instant::now();
-        engine.emit(item, Some(format!("Saved: {path}")));
+        engine.emit(item, Some(safe_msg));
         return;
+    }
+
+    let progress_filename = extract_progress_filename(trimmed);
+    if let Some(ref fname) = progress_filename {
+        tracker.track_file(fname);
+        if is_auxiliary_download_filename(fname) {
+            return;
+        }
     }
 
     if let Some(progress) = parse_progress_line(trimmed) {
         if is_postprocess_phase(progress.phase.as_deref()) {
-            set_phase(item, progress.phase.as_deref());
-            item.percent = item.percent.max(progress.percent);
+            let mapped_phase =
+                if item.mode == DownloadMode::Audio && progress.phase.as_deref() == Some("muxing") {
+                    "converting_audio"
+                } else {
+                    progress.phase.as_deref().unwrap_or("embedding")
+                };
+            let safe_line = redact_sensitive_log_line(trimmed);
+            set_phase(item, Some(mapped_phase));
+            item.percent = item.percent.max(progress.percent).clamp(0.0, 99.0);
             item.speed = None;
             item.eta = None;
-            push_log_tail(&mut item.log_tail, trimmed);
+            push_log_tail(&mut item.log_tail, &safe_line);
             item.updated_at = Utc::now().to_rfc3339();
-            engine.emit(item, Some(trimmed.to_string()));
+            engine.emit(item, Some(safe_line));
         } else {
             let next_phase = progress.phase.as_deref().unwrap_or("downloading");
             set_phase(item, Some(next_phase));
-            item.percent = progress.percent;
-            if let Some(dl) = progress.downloaded_bytes {
-                item.downloaded_bytes = dl;
-            }
-            if let Some(total) = progress.total_bytes {
-                item.total_bytes = Some(total);
-            }
+            let (weighted_pct, agg_dl, agg_total) = tracker.record_stream_progress(
+                progress_filename.as_deref(),
+                progress.percent,
+                progress.downloaded_bytes,
+                progress.total_bytes,
+            );
+            item.percent = weighted_pct;
+            item.downloaded_bytes = agg_dl;
+            item.total_bytes = agg_total;
             if progress.speed.is_some() {
                 item.speed = progress.speed;
             }
@@ -537,10 +898,11 @@ fn process_output_line(
         return;
     }
 
-    *last_non_empty_line = Some(trimmed.to_string());
-    push_log_tail(&mut item.log_tail, trimmed);
+    let safe_line = redact_sensitive_log_line(trimmed);
+    *last_non_empty_line = Some(safe_line.clone());
+    push_log_tail(&mut item.log_tail, &safe_line);
     item.updated_at = Utc::now().to_rfc3339();
-    engine.emit(item, Some(trimmed.to_string()));
+    engine.emit(item, Some(safe_line));
 
     if last_persist.elapsed() >= DB_PROGRESS_THROTTLE {
         let _ = engine.db.upsert_queue_item(item);
@@ -548,76 +910,21 @@ fn process_output_line(
     }
 }
 
-async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_resume: bool) {
-    let _guard = ActiveGuard {
-        engine: Arc::clone(&engine),
-        id: item.id.clone(),
-    };
+struct AttemptResult {
+    status_res: std::io::Result<std::process::ExitStatus>,
+    last_non_empty_line: Option<String>,
+    tracker: DownloadAttemptTracker,
+}
 
-    let ytdlp = match engine.binaries.resolve_binary("yt-dlp") {
-        Some(p) => p,
-        None => {
-            item.status = QueueStatus::Failed;
-            set_phase(&mut item, None);
-            item.error_message = Some("yt-dlp binary is not installed".to_string());
-            item.updated_at = Utc::now().to_rfc3339();
-            let _ = engine.db.upsert_queue_item(&item);
-            engine.emit(&item, None);
-            return;
-        }
-    };
-
-    let req: EnqueueRequest = match serde_json::from_str(&item.request_json) {
-        Ok(r) => r,
-        Err(e) => {
-            item.status = QueueStatus::Failed;
-            set_phase(&mut item, None);
-            item.error_message = Some(format!("Invalid queued request JSON: {e}"));
-            item.updated_at = Utc::now().to_rfc3339();
-            let _ = engine.db.upsert_queue_item(&item);
-            engine.emit(&item, None);
-            return;
-        }
-    };
-
-    let settings = engine.db.get_settings().unwrap_or_default();
-    let default_output_dir = settings.download_dir.clone();
-
-    if let Err(e) = tokio::fs::create_dir_all(&item.output_dir).await {
-        item.status = QueueStatus::Failed;
-        set_phase(&mut item, None);
-        item.error_message = Some(format!(
-            "Failed to create output directory '{}': {e}",
-            item.output_dir
-        ));
-        item.updated_at = Utc::now().to_rfc3339();
-        let _ = engine.db.upsert_queue_item(&item);
-        engine.emit(&item, None);
-        return;
-    }
-
-    let args = build_ytdlp_args_with_settings(
-        &req,
-        &engine.binaries,
-        Path::new(&default_output_dir),
-        is_resume,
-        &settings,
-    );
-
-    let js_info = engine
-        .binaries
-        .detect_js_runtime()
-        .map(|(name, _)| format!(" (JS runtime: {name})"))
-        .unwrap_or_default();
-    let start_line = format!("[clipo] Starting yt-dlp{js_info}...");
-    set_phase(&mut item, Some("preparing"));
-    push_log_tail(&mut item.log_tail, &start_line);
-    item.updated_at = Utc::now().to_rfc3339();
-    let _ = engine.db.upsert_queue_item(&item);
-    engine.emit(&item, Some(start_line));
-
-    let mut cmd = tokio::process::Command::new(&ytdlp);
-    cmd.args(&args)
+async fn run_single_ytdlp_attempt(
+    engine: &Arc<QueueEngine>,
+    ytdlp: &Path,
+    args: &[String],
+    item: &mut QueueItem,
+    expected_media_streams: usize,
+) -> std::result::Result<AttemptResult, String> {
+    let mut cmd = tokio::process::Command::new(ytdlp);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -626,18 +933,9 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         .kill_on_drop(true);
     configure_tokio_command_no_window(&mut cmd);
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            item.status = QueueStatus::Failed;
-            set_phase(&mut item, None);
-            item.error_message = Some(format!("Failed to spawn yt-dlp: {e}"));
-            item.updated_at = Utc::now().to_rfc3339();
-            let _ = engine.db.upsert_queue_item(&item);
-            engine.emit(&item, None);
-            return;
-        }
-    };
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn yt-dlp: {e}"))?;
 
     let child_pid = child.id();
     if let Some(pid) = child_pid {
@@ -662,6 +960,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
 
     let mut last_persist = Instant::now();
     let mut last_non_empty_line: Option<String> = None;
+    let mut tracker = DownloadAttemptTracker::new(expected_media_streams);
     let mut exit_status: Option<std::io::Result<std::process::ExitStatus>> = None;
 
     let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
@@ -677,8 +976,9 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
                 match maybe_line {
                     Some(raw_line) => {
                         process_output_line(
-                            &engine,
-                            &mut item,
+                            engine,
+                            item,
+                            &mut tracker,
                             &raw_line,
                             &mut last_persist,
                             &mut last_non_empty_line,
@@ -693,7 +993,7 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
             }
             _ = heartbeat.tick() => {
                 if is_postprocess_phase(item.phase.as_deref()) {
-                    engine.emit(&item, None);
+                    engine.emit(item, None);
                 }
             }
         }
@@ -703,8 +1003,9 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         let _ = tokio::time::timeout(Duration::from_millis(1500), async {
             while let Some(raw_line) = line_rx.recv().await {
                 process_output_line(
-                    &engine,
-                    &mut item,
+                    engine,
+                    item,
+                    &mut tracker,
                     &raw_line,
                     &mut last_persist,
                     &mut last_non_empty_line,
@@ -761,14 +1062,154 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         exit_status = Some(wait_fut.await);
     }
 
-    let status_res = exit_status.expect("exit status must be set after process loop");
-    let intended = engine
+    if let Ok(mut pids) = engine.active_pids.lock() {
+        pids.remove(&item.id);
+    }
+
+    let status_res = match exit_status {
+        Some(res) => res,
+        None => return Err("yt-dlp terminated without returning an exit status".to_string()),
+    };
+
+    Ok(AttemptResult {
+        status_res,
+        last_non_empty_line,
+        tracker,
+    })
+}
+
+fn error_mentions_403(last_non_empty_line: Option<&str>, log_tail: &[String]) -> bool {
+    let line_has_403 = last_non_empty_line.is_some_and(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.contains("403") || lower.contains("forbidden")
+    });
+    if line_has_403 {
+        return true;
+    }
+    log_tail.iter().rev().take(20).any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.contains("403") || lower.contains("forbidden")
+    })
+}
+
+async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_resume: bool) {
+    let _guard = ActiveGuard {
+        engine: Arc::clone(&engine),
+        id: item.id.clone(),
+    };
+
+    let ytdlp = match engine.binaries.resolve_binary("yt-dlp") {
+        Some(p) => p,
+        None => {
+            item.status = QueueStatus::Failed;
+            set_phase(&mut item, None);
+            item.percent = 0.0;
+            item.downloaded_bytes = 0;
+            item.total_bytes = None;
+            item.error_message = Some("yt-dlp binary is not installed".to_string());
+            item.updated_at = Utc::now().to_rfc3339();
+            let _ = engine.db.upsert_queue_item(&item);
+            engine.emit(&item, None);
+            return;
+        }
+    };
+
+    let req: EnqueueRequest = match serde_json::from_str(&item.request_json) {
+        Ok(r) => r,
+        Err(e) => {
+            item.status = QueueStatus::Failed;
+            set_phase(&mut item, None);
+            item.percent = 0.0;
+            item.downloaded_bytes = 0;
+            item.total_bytes = None;
+            item.error_message = Some(format!("Invalid queued request JSON: {e}"));
+            item.updated_at = Utc::now().to_rfc3339();
+            let _ = engine.db.upsert_queue_item(&item);
+            engine.emit(&item, None);
+            return;
+        }
+    };
+
+    let settings = engine.db.get_settings().unwrap_or_default();
+    let default_output_dir = settings.download_dir.clone();
+
+    if let Err(e) = tokio::fs::create_dir_all(&item.output_dir).await {
+        item.status = QueueStatus::Failed;
+        set_phase(&mut item, None);
+        item.percent = 0.0;
+        item.downloaded_bytes = 0;
+        item.total_bytes = None;
+        item.error_message = Some(format!(
+            "Failed to create output directory '{}': {e}",
+            item.output_dir
+        ));
+        item.updated_at = Utc::now().to_rfc3339();
+        let _ = engine.db.upsert_queue_item(&item);
+        engine.emit(&item, None);
+        return;
+    }
+
+    let expected_media_streams = estimate_expected_media_streams(&req);
+    let args = build_ytdlp_args_with_settings(
+        &req,
+        &engine.binaries,
+        Path::new(&default_output_dir),
+        is_resume,
+        &settings,
+    );
+
+    let js_info = engine
+        .binaries
+        .detect_js_runtime()
+        .map(|(name, _)| format!(" (JS runtime: {name})"))
+        .unwrap_or_default();
+    let start_line = format!("[clipo] Starting yt-dlp{js_info}...");
+    set_phase(&mut item, Some("preparing"));
+    push_log_tail(&mut item.log_tail, &start_line);
+    item.updated_at = Utc::now().to_rfc3339();
+    let _ = engine.db.upsert_queue_item(&item);
+    engine.emit(&item, Some(start_line));
+
+    let mut attempt = match run_single_ytdlp_attempt(
+        &engine,
+        &ytdlp,
+        &args,
+        &mut item,
+        expected_media_streams,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(spawn_err) => {
+            item.status = QueueStatus::Failed;
+            set_phase(&mut item, None);
+            item.speed = None;
+            item.eta = None;
+            item.percent = 0.0;
+            item.downloaded_bytes = 0;
+            item.total_bytes = None;
+            item.error_message = Some(spawn_err);
+            item.updated_at = Utc::now().to_rfc3339();
+            let _ = engine.db.upsert_queue_item(&item);
+            engine.emit(&item, None);
+            return;
+        }
+    };
+
+    let intended_after_first = engine
         .cancel_flags
         .lock()
         .ok()
         .and_then(|mut flags| flags.remove(&item.id));
 
-    if let Some(target_status) = intended {
+    if let Some(target_status) = intended_after_first {
+        if target_status == QueueStatus::Cancelled {
+            let paths = collect_tracked_paths_from_log_tail(
+                &item.log_tail,
+                &attempt.tracker.tracked_temp_files,
+            );
+            cleanup_attempt_temp_files(&paths, None);
+        }
         item.status = target_status;
         set_phase(&mut item, None);
         item.speed = None;
@@ -779,7 +1220,86 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
         return;
     }
 
-    match status_res {
+    let first_failed_with_403 = matches!(&attempt.status_res, Ok(exit) if !exit.success())
+        && is_youtube_url(&req.url)
+        && error_mentions_403(attempt.last_non_empty_line.as_deref(), &item.log_tail);
+
+    if first_failed_with_403 {
+        cleanup_attempt_temp_files(&attempt.tracker.tracked_temp_files, None);
+        item.percent = 0.0;
+        item.downloaded_bytes = 0;
+        item.total_bytes = None;
+        item.speed = None;
+        item.eta = None;
+        item.output_path = None;
+        set_phase(&mut item, Some("preparing"));
+        let retry_msg =
+            "[clipo] YouTube HTTP 403 detected — clearing cache and retrying with fallback stream strategy..."
+                .to_string();
+        push_log_tail(&mut item.log_tail, &retry_msg);
+        item.updated_at = Utc::now().to_rfc3339();
+        let _ = engine.db.upsert_queue_item(&item);
+        engine.emit(&item, Some(retry_msg));
+
+        let fallback_args = build_ytdlp_youtube_403_fallback_args(
+            &req,
+            &engine.binaries,
+            Path::new(&default_output_dir),
+            &settings,
+        );
+
+        attempt = match run_single_ytdlp_attempt(
+            &engine,
+            &ytdlp,
+            &fallback_args,
+            &mut item,
+            expected_media_streams,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(spawn_err) => {
+                item.status = QueueStatus::Failed;
+                set_phase(&mut item, None);
+                item.speed = None;
+                item.eta = None;
+                item.percent = 0.0;
+                item.downloaded_bytes = 0;
+                item.total_bytes = None;
+                item.error_message = Some(spawn_err);
+                item.updated_at = Utc::now().to_rfc3339();
+                let _ = engine.db.upsert_queue_item(&item);
+                engine.emit(&item, None);
+                return;
+            }
+        };
+
+        let intended_after_retry = engine
+            .cancel_flags
+            .lock()
+            .ok()
+            .and_then(|mut flags| flags.remove(&item.id));
+
+        if let Some(target_status) = intended_after_retry {
+            if target_status == QueueStatus::Cancelled {
+                let paths = collect_tracked_paths_from_log_tail(
+                    &item.log_tail,
+                    &attempt.tracker.tracked_temp_files,
+                );
+                cleanup_attempt_temp_files(&paths, None);
+            }
+            item.status = target_status;
+            set_phase(&mut item, None);
+            item.speed = None;
+            item.eta = None;
+            item.updated_at = Utc::now().to_rfc3339();
+            let _ = engine.db.upsert_queue_item(&item);
+            engine.emit(&item, None);
+            return;
+        }
+    }
+
+    match attempt.status_res {
         Ok(exit) if exit.success() => {
             let file_path = item
                 .output_path
@@ -830,24 +1350,23 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
             engine.emit(&item, None);
         }
         Ok(exit) => {
+            let paths = collect_tracked_paths_from_log_tail(
+                &item.log_tail,
+                &attempt.tracker.tracked_temp_files,
+            );
+            cleanup_attempt_temp_files(&paths, None);
+
             let code_desc = exit
                 .code()
                 .map(|c| format!("yt-dlp exited with code {c}"))
                 .unwrap_or_else(|| "yt-dlp terminated unexpectedly".to_string());
-            let mut err_msg = match last_non_empty_line {
+            let mut err_msg = match attempt.last_non_empty_line.as_deref() {
                 Some(line) => format!("{code_desc}: {line}"),
                 None => code_desc,
             };
 
-            let mentions_403 = {
-                let err_lower = err_msg.to_ascii_lowercase();
-                err_lower.contains("403")
-                    || err_lower.contains("forbidden")
-                    || item.log_tail.iter().rev().take(20).any(|l| {
-                        let lower = l.to_ascii_lowercase();
-                        lower.contains("403") || lower.contains("forbidden")
-                    })
-            };
+            let mentions_403 =
+                error_mentions_403(Some(&err_msg), &item.log_tail);
             let no_cookies = req
                 .cookies_file
                 .as_deref()
@@ -860,12 +1379,8 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .is_none();
-            let is_experimental_yt_premium = (settings.youtube_premium_ios_experimental
-                && is_youtube_url(&req.url)
-                && no_cookies)
-                || req.video_format_id.as_deref() == Some("616");
 
-            if mentions_403 && is_experimental_yt_premium {
+            if mentions_403 && request_targets_youtube_premium(&req) && no_cookies {
                 err_msg.push_str(
                     " (YouTube returned HTTP 403 for experimental 1080p Premium without YouTube Premium cookies — sign in with YouTube Premium cookies or select standard 1080p)",
                 );
@@ -875,16 +1390,20 @@ async fn run_download_task(engine: Arc<QueueEngine>, mut item: QueueItem, is_res
             set_phase(&mut item, None);
             item.speed = None;
             item.eta = None;
-            item.error_message = Some(err_msg);
+            apply_failure_postconditions(&mut item, &attempt.tracker);
+            item.error_message = Some(redact_sensitive_log_line(&err_msg));
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
             engine.emit(&item, None);
         }
         Err(e) => {
+            cleanup_attempt_temp_files(&attempt.tracker.tracked_temp_files, None);
+
             item.status = QueueStatus::Failed;
             set_phase(&mut item, None);
             item.speed = None;
             item.eta = None;
+            apply_failure_postconditions(&mut item, &attempt.tracker);
             item.error_message = Some(format!("Failed waiting for yt-dlp: {e}"));
             item.updated_at = Utc::now().to_rfc3339();
             let _ = engine.db.upsert_queue_item(&item);
@@ -973,5 +1492,150 @@ mod tests {
             lines,
             vec!["line1", "progress 50%", "progress 100%", "final line"]
         );
+    }
+
+    #[test]
+    fn failed_download_never_reports_100_percent_and_redacts_cookies() {
+        let now = Utc::now().to_rfc3339();
+        let mut item = QueueItem {
+            id: "q-fail".to_string(),
+            url: "https://www.youtube.com/watch?v=abc".to_string(),
+            title: "Test".to_string(),
+            author: None,
+            thumbnail: None,
+            duration: None,
+            mode: DownloadMode::Video,
+            status: QueueStatus::Running,
+            phase: Some("downloading".to_string()),
+            phase_started_at: Some(now.clone()),
+            percent: 100.0,
+            speed: None,
+            eta: None,
+            downloaded_bytes: 519_232_073,
+            total_bytes: Some(519_232_073),
+            output_dir: ".".to_string(),
+            output_path: None,
+            error_message: None,
+            request_json: "{}".to_string(),
+            log_tail: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        let mut tracker = DownloadAttemptTracker::new(2);
+        tracker.ever_received_media_bytes = true;
+        apply_failure_postconditions(&mut item, &tracker);
+        assert!(item.percent < 100.0);
+        assert_eq!(item.percent, 99.0);
+        assert_eq!(item.total_bytes, None);
+
+        let mut no_bytes_tracker = DownloadAttemptTracker::new(2);
+        no_bytes_tracker.ever_received_media_bytes = false;
+        item.percent = 100.0;
+        apply_failure_postconditions(&mut item, &no_bytes_tracker);
+        assert_eq!(item.percent, 0.0);
+        assert_eq!(item.downloaded_bytes, 0);
+        assert_eq!(item.total_bytes, None);
+
+        let redacted = redact_sensitive_log_line(
+            "Cookie: SID=secret123; __Secure-1PSID=abcXYZ; LOGIN_INFO=tok999",
+        );
+        assert!(!redacted.contains("secret123"));
+        assert!(!redacted.contains("abcXYZ"));
+        assert!(!redacted.contains("tok999"));
+        assert!(redacted.contains("[REDACTED]"));
+
+        let redacted_token = redact_sensitive_log_line(
+            "debug SAPISID=foo_bar; HSID=baz_qux&other=ok",
+        );
+        assert!(!redacted_token.contains("foo_bar"));
+        assert!(!redacted_token.contains("baz_qux"));
+        assert!(redacted_token.contains("SAPISID=[REDACTED]"));
+        assert!(redacted_token.contains("HSID=[REDACTED]"));
+        assert!(redacted_token.contains("other=ok"));
+    }
+
+    #[test]
+    fn tracker_weights_multistream_and_caps_below_100() {
+        let mut tracker = DownloadAttemptTracker::new(2);
+
+        // Stream 1 completes at 100% -> weighted to 88%, total_bytes withheld until last stream
+        let (pct1, dl1, tot1) = tracker.record_stream_progress(
+            Some("video.f399.mp4.part"),
+            100.0,
+            Some(500_000_000),
+            Some(500_000_000),
+        );
+        assert!((pct1 - 88.0).abs() < 0.01);
+        assert_eq!(dl1, 500_000_000);
+        assert_eq!(tot1, None);
+
+        // Stream 2 reaches 50% -> weighted to 93.5%, bytes accumulate
+        let (pct2, dl2, tot2) = tracker.record_stream_progress(
+            Some("video.f251-1.webm.part"),
+            50.0,
+            Some(5_000_000),
+            Some(10_000_000),
+        );
+        assert!((pct2 - 93.5).abs() < 0.01);
+        assert_eq!(dl2, 505_000_000);
+        assert_eq!(tot2, Some(510_000_000));
+
+        // Stream 2 reaches 100% -> still capped at 99% until yt-dlp exits with RC == 0
+        let (pct3, dl3, tot3) = tracker.record_stream_progress(
+            Some("video.f251-1.webm"),
+            100.0,
+            Some(10_000_000),
+            Some(10_000_000),
+        );
+        assert_eq!(pct3, 99.0);
+        assert_eq!(dl3, 510_000_000);
+        assert_eq!(tot3, None);
+    }
+
+    #[test]
+    fn cleanup_attempt_temp_files_removes_orphans_keeps_final() {
+        let dir = std::env::temp_dir().join(format!("clipo-cleanup-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let final_video = dir.join("clip.mp4");
+        let intermediate_v = dir.join("clip.f399.mp4");
+        let intermediate_a_part = dir.join("clip.f251-3.webm.part");
+        let thumb = dir.join("clip.webp");
+        let sub = dir.join("clip.en.vtt");
+        let final_part = dir.join("clip.mp4.part");
+
+        for p in [
+            &final_video,
+            &intermediate_v,
+            &intermediate_a_part,
+            &thumb,
+            &sub,
+            &final_part,
+        ] {
+            std::fs::write(p, b"data").unwrap();
+        }
+
+        let tracked = vec![
+            final_video.clone(),
+            intermediate_v.clone(),
+            intermediate_a_part.clone(),
+            thumb.clone(),
+            sub.clone(),
+        ];
+
+        cleanup_attempt_temp_files(&tracked, Some(&final_video.to_string_lossy()));
+
+        assert!(final_video.exists(), "final output file must be preserved");
+        assert!(!final_part.exists(), ".part sibling must be removed");
+        assert!(!intermediate_v.exists(), "orphan .f399.mp4 must be removed");
+        assert!(
+            !intermediate_a_part.exists(),
+            "orphan .f251-3.webm.part must be removed"
+        );
+        assert!(!thumb.exists(), "orphan thumbnail must be removed");
+        assert!(!sub.exists(), "orphan subtitle must be removed");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -79,7 +79,7 @@ const INITIAL_SETTINGS: AppSettings = {
   themeMode: readStoredThemeMode(),
   accentColor: readStoredAccentColor(),
   language: "es",
-  filenameTemplate: "%(title)s.%(ext)s",
+  filenameTemplate: "%(title)s [%(id)s].%(ext)s",
   defaultVideoContainer: "mp4",
   defaultAudioContainer: "mp3",
   embedMetadata: true,
@@ -131,6 +131,7 @@ export function App() {
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(1);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
 
   const [appVersion, setAppVersion] = useState(pkg.version);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -149,13 +150,28 @@ export function App() {
   const showToast = useCallback((message: string, tone: ToastTone = "info") => {
     const id = toastSeqRef.current++;
     setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
-    window.setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 3800);
+    toastTimersRef.current.set(id, timerId);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
+    const timerId = toastTimersRef.current.get(id);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
   }, []);
 
   // Keep <meta name="color-scheme">, data-theme-mode, data-accent, and <html lang> in sync
@@ -262,27 +278,51 @@ export function App() {
         }
         const next = prev.slice();
         const existing = next[idx];
-        const nextLog = ev.line
-          ? [...existing.logTail.slice(-159), ev.line]
-          : existing.logTail;
-        next[idx] = {
-          ...existing,
-          status: ev.status,
-          phase: ev.status === "running" ? (ev.phase ?? existing.phase) : null,
-          phaseStartedAt:
-            ev.status === "running"
-              ? (ev.phaseStartedAt ?? existing.phaseStartedAt ?? null)
-              : null,
-          percent: ev.percent,
-          speed: ev.speed,
-          eta: ev.eta,
-          downloadedBytes: ev.downloadedBytes,
-          totalBytes: ev.totalBytes,
-          outputPath: ev.outputPath ?? existing.outputPath,
-          errorMessage: ev.errorMessage ?? (ev.status === "running" ? null : existing.errorMessage),
-          logTail: nextLog,
-          updatedAt: new Date().toISOString(),
-        };
+        const isFreshRetryReset =
+          ev.status === "queued" &&
+          ev.percent === 0 &&
+          ev.downloadedBytes === 0;
+        if (isFreshRetryReset) {
+          next[idx] = {
+            ...existing,
+            status: "queued",
+            phase: null,
+            phaseStartedAt: null,
+            percent: 0,
+            speed: null,
+            eta: null,
+            downloadedBytes: 0,
+            totalBytes: null,
+            outputPath: null,
+            errorMessage: null,
+            logTail: [],
+            updatedAt: new Date().toISOString(),
+          };
+        } else {
+          const nextLog = ev.line
+            ? [...existing.logTail.slice(-159), ev.line]
+            : existing.logTail;
+          next[idx] = {
+            ...existing,
+            status: ev.status,
+            phase: ev.status === "running" ? (ev.phase ?? existing.phase) : null,
+            phaseStartedAt:
+              ev.status === "running"
+                ? (ev.phaseStartedAt ?? existing.phaseStartedAt ?? null)
+                : null,
+            percent: ev.percent,
+            speed: ev.speed,
+            eta: ev.eta,
+            downloadedBytes: ev.downloadedBytes,
+            totalBytes: ev.totalBytes,
+            outputPath: ev.outputPath ?? existing.outputPath,
+            errorMessage:
+              ev.errorMessage ??
+              (ev.status === "running" ? null : existing.errorMessage),
+            logTail: nextLog,
+            updatedAt: new Date().toISOString(),
+          };
+        }
         return next;
       });
 
@@ -497,7 +537,7 @@ export function App() {
         setExtractLoading(false);
       }
     },
-    [settings.cookiesFile, settings.cookiesFromBrowser, showToast]
+    [settings.useCookies, settings.cookiesFile, settings.cookiesFromBrowser, showToast]
   );
 
   const handleSubmitSearch = useCallback(
@@ -971,7 +1011,11 @@ export function App() {
       )}
 
       {/* Snackbar Notifications */}
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        closeLabel={t.common.dismissNotification}
+      />
 
       {/* First-Launch Update Check Opt-In Dialog */}
       <StartupUpdateChoiceDialog

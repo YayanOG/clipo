@@ -244,18 +244,17 @@ export function DownloadConfigurator({
   };
 
   const toggleSubLang = (lang: string, isAuto: boolean) => {
-    setSelectedSubLangs((prev) => {
-      const next = prev.includes(lang)
-        ? prev.filter((x) => x !== lang)
-        : [...prev, lang];
-      if (!prev.includes(lang) && isAuto) {
-        setWriteAutoSubs(true);
-      }
-      if (next.length > 0 && !writeSubs && !embedSubs) {
-        setEmbedSubs(true);
-      }
-      return next;
-    });
+    const wasSelected = selectedSubLangs.includes(lang);
+    const next = wasSelected
+      ? selectedSubLangs.filter((x) => x !== lang)
+      : [...selectedSubLangs, lang];
+    setSelectedSubLangs(next);
+    if (!wasSelected && isAuto) {
+      setWriteAutoSubs(true);
+    }
+    if (next.length > 0 && !writeSubs && !embedSubs) {
+      setEmbedSubs(true);
+    }
   };
 
   const handleSelectAllSubs = () => {
@@ -1123,7 +1122,7 @@ export function DownloadConfigurator({
 
                 {videoFormats.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[200px] overflow-y-auto pr-0.5">
-                    {videoFormats.slice(0, 30).map((f) => {
+                    {videoFormats.map((f) => {
                       const selected = videoFormatId === f.formatId;
                       const premium = isPremiumFormat(f);
                       const size = getFormatSize(f);
@@ -1258,7 +1257,7 @@ export function DownloadConfigurator({
 
                 {audioFormats.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-0.5">
-                    {audioFormats.slice(0, 40).map((f) => {
+                    {audioFormats.map((f) => {
                       const selected = audioFormatIds.includes(f.formatId);
                       const premium = isPremiumFormat(f);
                       const size = getFormatSize(f);

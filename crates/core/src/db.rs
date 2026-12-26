@@ -28,8 +28,10 @@ impl Database {
 
         let conn = Connection::open(db_path)
             .with_context(|| format!("Failed to open SQLite database: {}", db_path.display()))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
-            .context("Failed to configure SQLite pragmas")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+        )
+        .context("Failed to configure SQLite pragmas")?;
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -113,6 +115,10 @@ impl Database {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            UPDATE queue_items
+            SET percent = 0.0, downloaded_bytes = 0, total_bytes = NULL, speed = NULL, eta = NULL
+            WHERE status = 'failed' AND percent >= 100.0;
             "#,
         )
         .context("Failed to initialize database schema")?;
@@ -196,9 +202,25 @@ impl Database {
     fn row_to_queue_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueItem> {
         let mode_str: String = row.get(6)?;
         let status_str: String = row.get(7)?;
+        let raw_percent: f64 = row.get(8)?;
         let downloaded_i64: i64 = row.get(11)?;
         let total_i64: Option<i64> = row.get(12)?;
         let log_json: String = row.get(17)?;
+
+        let status = QueueStatus::from_str(&status_str).unwrap_or(QueueStatus::Queued);
+        let downloaded_bytes = downloaded_i64.max(0) as u64;
+        let mut total_bytes = total_i64.map(|v| v.max(0) as u64);
+        let mut percent = if !raw_percent.is_finite() {
+            0.0
+        } else {
+            raw_percent.clamp(0.0, 100.0)
+        };
+        if status == QueueStatus::Failed && percent >= 100.0 {
+            percent = if downloaded_bytes == 0 { 0.0 } else { 99.0 };
+            if total_bytes.is_some_and(|t| downloaded_bytes >= t) {
+                total_bytes = None;
+            }
+        }
 
         Ok(QueueItem {
             id: row.get(0)?,
@@ -208,14 +230,14 @@ impl Database {
             thumbnail: row.get(4)?,
             duration: row.get(5)?,
             mode: DownloadMode::from_str(&mode_str).unwrap_or(DownloadMode::Video),
-            status: QueueStatus::from_str(&status_str).unwrap_or(QueueStatus::Queued),
+            status,
             phase: None,
             phase_started_at: None,
-            percent: row.get(8)?,
+            percent,
             speed: row.get(9)?,
             eta: row.get(10)?,
-            downloaded_bytes: downloaded_i64.max(0) as u64,
-            total_bytes: total_i64.map(|v| v.max(0) as u64),
+            downloaded_bytes,
+            total_bytes,
             output_dir: row.get(13)?,
             output_path: row.get(14)?,
             error_message: row.get(15)?,
@@ -331,7 +353,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let conn = self.lock()?;
         let affected = conn.execute(
-            "UPDATE queue_items SET status = 'paused', updated_at = ?1 WHERE status = 'running'",
+            "UPDATE queue_items SET status = 'paused', speed = NULL, eta = NULL, updated_at = ?1 WHERE status = 'running'",
             params![now],
         )?;
         Ok(affected)
@@ -789,5 +811,97 @@ mod tests {
         assert!(db.list_history(None, None).unwrap().is_empty());
 
         let _ = std::fs::remove_file(&existing_path);
+    }
+
+    #[test]
+    fn legacy_failed_100_percent_rows_are_sanitized() {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO queue_items (
+                    id, url, title, mode, status, percent, speed, eta,
+                    downloaded_bytes, total_bytes, output_dir, request_json, log_tail_json,
+                    created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, 'video', 'failed', 100.0, '4.0MiB/s', '00:00',
+                           519232073, 519232073, 'Downloads/Clipo', '{}', '[]', ?4, ?4)",
+                params!["legacy-failed-1", "https://example.com/v", "Legacy Video", now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO queue_items (
+                    id, url, title, mode, status, percent,
+                    downloaded_bytes, total_bytes, output_dir, request_json, log_tail_json,
+                    created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, 'video', 'failed', 100.0,
+                           0, 1000, 'Downloads/Clipo', '{}', '[]', ?4, ?4)",
+                params!["legacy-failed-2", "https://example.com/v2", "Legacy Video 2", now],
+            )
+            .unwrap();
+        }
+
+        // First verify read-time sanitization in row_to_queue_item before migration runs.
+        let read_sanitized_1 = db.get_queue_item("legacy-failed-1").unwrap().unwrap();
+        assert_eq!(read_sanitized_1.percent, 99.0);
+        assert!(read_sanitized_1.percent < 100.0);
+        assert!(read_sanitized_1.total_bytes.is_none());
+
+        let read_sanitized_2 = db.get_queue_item("legacy-failed-2").unwrap().unwrap();
+        assert_eq!(read_sanitized_2.percent, 0.0);
+        assert_eq!(read_sanitized_2.total_bytes, Some(1000));
+
+        // Now verify idempotent init_schema migration resets legacy rows cleanly.
+        db.init_schema().unwrap();
+        let migrated_1 = db.get_queue_item("legacy-failed-1").unwrap().unwrap();
+        assert_eq!(migrated_1.percent, 0.0);
+        assert_eq!(migrated_1.downloaded_bytes, 0);
+        assert!(migrated_1.total_bytes.is_none());
+        assert!(migrated_1.speed.is_none());
+        assert!(migrated_1.eta.is_none());
+
+        let migrated_2 = db.get_queue_item("legacy-failed-2").unwrap().unwrap();
+        assert_eq!(migrated_2.percent, 0.0);
+        assert_eq!(migrated_2.downloaded_bytes, 0);
+        assert!(migrated_2.total_bytes.is_none());
+    }
+
+    #[test]
+    fn mark_running_as_paused_clears_speed_and_eta() {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now().to_rfc3339();
+        let item = QueueItem {
+            id: "q-pause".to_string(),
+            url: "https://example.com/vp".to_string(),
+            title: "Running Video".to_string(),
+            author: None,
+            thumbnail: None,
+            duration: Some(120.0),
+            mode: DownloadMode::Video,
+            status: QueueStatus::Running,
+            phase: None,
+            phase_started_at: None,
+            percent: 55.0,
+            speed: Some("3.5MiB/s".to_string()),
+            eta: Some("00:10".to_string()),
+            downloaded_bytes: 550,
+            total_bytes: Some(1000),
+            output_dir: "Downloads/Clipo".to_string(),
+            output_path: None,
+            error_message: None,
+            request_json: "{}".to_string(),
+            log_tail: vec![],
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        db.upsert_queue_item(&item).unwrap();
+
+        let affected = db.mark_running_as_paused().unwrap();
+        assert_eq!(affected, 1);
+
+        let paused = db.get_queue_item("q-pause").unwrap().unwrap();
+        assert_eq!(paused.status, QueueStatus::Paused);
+        assert!(paused.speed.is_none());
+        assert!(paused.eta.is_none());
     }
 }

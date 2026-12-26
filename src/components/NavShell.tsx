@@ -83,7 +83,7 @@ export function NavShell({
         className={`hidden sm:flex flex-col shrink-0 bg-surface-container-low border-r border-outline-variant/60 transition-[width] duration-200 ease-out select-none ${
           expanded ? "lg:w-[240px] w-[80px]" : "w-[80px]"
         }`}
-        aria-label="Primary navigation"
+        aria-label={t.nav.primaryNav}
       >
         {/* Rail Header: Logo + Desktop expand toggle */}
         <div
@@ -315,7 +315,7 @@ export function NavShell({
       {/* Mobile Bottom Navigation Bar (<640px) — Android YTDLnis identical */}
       <nav
         className="sm:hidden fixed bottom-0 left-0 right-0 z-30 h-20 bg-surface-container border-t border-outline-variant/50 flex items-center justify-around px-1 pb-safe"
-        aria-label="Primary navigation"
+        aria-label={t.nav.primaryNav}
       >
         {navItems.map((item) => {
           const isActive = activeTab === item.id;

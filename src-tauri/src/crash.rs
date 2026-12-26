@@ -15,19 +15,106 @@ pub fn crash_log_path() -> PathBuf {
     }
 }
 
+fn redact_header_value(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    for header in ["set-cookie:", "cookie:"] {
+        if let Some(pos) = lower.find(header) {
+            let preceded_ok = pos == 0
+                || lower[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+            if preceded_ok {
+                let end = pos + header.len();
+                return format!("{} [REDACTED]", &line[..end]);
+            }
+        }
+    }
+    line.to_string()
+}
+
+fn redact_cookie_kv(input: &str) -> String {
+    const KEYS: [&str; 5] = [
+        "__secure-1psid=",
+        "__secure-3psid=",
+        "sapisid=",
+        "login_info=",
+        "sid=",
+    ];
+
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let bytes = input.as_bytes();
+
+    while i < bytes.len() {
+        let rest = &input[i..];
+        let mut matched_key: Option<&str> = None;
+        for key in KEYS {
+            if rest.len() >= key.len() && rest[..key.len()].eq_ignore_ascii_case(key) {
+                let prev_ok = i == 0
+                    || input[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+                if prev_ok {
+                    matched_key = Some(key);
+                    break;
+                }
+            }
+        }
+
+        if let Some(key) = matched_key {
+            let key_end = i + key.len();
+            out.push_str(&input[i..key_end]);
+            out.push_str("[REDACTED]");
+            let mut j = key_end;
+            while j < bytes.len() {
+                let ch = bytes[j] as char;
+                if ch.is_ascii_whitespace()
+                    || matches!(ch, ';' | ',' | '"' | '\'' | '&' | ')' | ']' | '}')
+                {
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+        } else {
+            let Some(ch) = rest.chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+
+    out
+}
+
+pub(crate) fn sanitize_crash_text(raw: &str) -> String {
+    let mut lines = Vec::new();
+    for line in raw.split('\n') {
+        let header_redacted = redact_header_value(line);
+        lines.push(redact_cookie_kv(&header_redacted));
+    }
+    lines.join("\n")
+}
+
 pub fn record_fatal_error(kind: &str, summary: &str, details: &str) {
     let log_path = crash_log_path();
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
 
+    let safe_summary = sanitize_crash_text(summary);
+    let safe_details = sanitize_crash_text(details);
+
     let timestamp = chrono::Utc::now().to_rfc3339();
     let version = env!("CARGO_PKG_VERSION");
     let entry = format!(
         "========================================\n\
          [{timestamp}] Clipo v{version} — {kind}\n\
-         Summary: {summary}\n\
-         Details:\n{details}\n\n"
+         Summary: {safe_summary}\n\
+         Details:\n{safe_details}\n\n"
     );
 
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
@@ -39,7 +126,7 @@ pub fn record_fatal_error(kind: &str, summary: &str, details: &str) {
         let dialog_title = format!("Clipo v{version} — {kind}");
         let dialog_body = format!(
             "Clipo encountered a fatal error and had to close.\n\n\
-             {summary}\n\n\
+             {safe_summary}\n\n\
              A diagnostic log has been saved to:\n{}",
             log_path.display()
         );
@@ -110,4 +197,32 @@ fn show_error_dialog(title: &str, body: &str) {
 #[cfg(not(target_os = "windows"))]
 fn show_error_dialog(title: &str, body: &str) {
     eprintln!("{title}\n{body}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_crash_text;
+
+    #[test]
+    fn redacts_cookie_headers_and_known_auth_tokens() {
+        let raw = "Header error\n\
+                   Cookie: SID=secret1; SAPISID=secret2\n\
+                   Set-Cookie: __Secure-1PSID=secret3; HttpOnly\n\
+                   token=__Secure-3PSID=secret4&LOGIN_INFO=secret5; ok=1\n\
+                   Location: src/lib.rs:42:9";
+        let sanitized = sanitize_crash_text(raw);
+        assert!(sanitized.contains("Cookie: [REDACTED]"));
+        assert!(sanitized.contains("Set-Cookie: [REDACTED]"));
+        assert!(sanitized.contains("__Secure-3PSID=[REDACTED]&LOGIN_INFO=[REDACTED]; ok=1"));
+        assert!(sanitized.contains("Location: src/lib.rs:42:9"));
+        for secret in ["secret1", "secret2", "secret3", "secret4", "secret5"] {
+            assert!(!sanitized.contains(secret));
+        }
+    }
+
+    #[test]
+    fn leaves_unrelated_identifiers_untouched() {
+        let raw = "RESID=12345; SESSION_ID=abc; normal=value";
+        assert_eq!(sanitize_crash_text(raw), raw);
+    }
 }
